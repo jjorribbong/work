@@ -311,9 +311,9 @@
         // 어느 항이 바뀌었는지(항마다 기간 안의 최근 날짜)
         const paras = estimated ? [] : paragraphRevisions(a.text).map(p => {
           const ds = p.revision ? p.revision.dates.filter(d => d >= from && d <= to) : [];
-          return ds.length ? { no: p.no, text: p.text, date: ds[ds.length - 1], kind: ds[ds.length - 1] === p.revision.date ? p.revision.kind : '개정' } : null;
+          return ds.length ? { no: p.no, text: p.text, date: ds[ds.length - 1], kind: ds[ds.length - 1] === p.revision.date ? p.revision.kind : '개정', dates: p.revision.dates } : null;
         }).filter(Boolean);
-        out.push({ rule: r, article: a, date, kind: date === rev.date ? rev.kind : '개정', estimated, dates: rev.dates || [rev.date], paras });
+        out.push({ rule: r, article: a, date, kind: date === rev.date ? rev.kind : '개정', estimated, dates: rev.dates || [rev.date], inRange, from, to, paras });
       }
     }
     return out.sort((x, y) => y.date.localeCompare(x.date) || x.rule.title.localeCompare(y.rule.title, 'ko'));
