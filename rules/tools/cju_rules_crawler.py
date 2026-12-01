@@ -810,6 +810,169 @@ def history_probe2(args):
     print('\n결과를 history_probe2.txt에 저장했습니다.')
 
 
+# ---------------- 조문 연혁(과거 판 문구) ----------------
+SHOWDATE_RE = re.compile(r"<script[^>]*>\s*showDate\(\s*'(\d{4})(\d{2})(\d{2})'[^)]*\)\s*;?\s*</script>", re.I)
+DATE_ONLY_RE = re.compile(r'^\s*(\d{4})[-.](\d{2})[-.](\d{2})\s*$')
+ART_HEAD_RE = re.compile(r'^\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?\s*(?:\(([^()\n]{0,60})\))?')
+
+
+def _date_text(html):
+    """showDate('20040913', …) 스크립트를 '2004-09-13' 글자로 바꾼다(브라우저에서만 그려지는 날짜)."""
+    return SHOWDATE_RE.sub(lambda m: f'{m.group(1)}-{m.group(2)}-{m.group(3)}', html or '')
+
+
+def parse_jo_history(html):
+    """조항 연혁 내용(joHistoryContent) → [{'date': 'YYYY-MM-DD', 'text': 조문 전문}] (오래된 판부터).
+    날짜 머리가 있는 칸마다 그 판의 조문 문구가 있다. 표(머리 줄 + 내용 줄)와 칸별 묶음 둘 다 처리한다."""
+    soup = BeautifulSoup(_date_text(html), 'html.parser')
+    for t in soup(['script', 'style']):
+        t.decompose()
+    heads = [el for el in soup.find_all(True) if el.find(True) is None or el.name in ('td', 'th', 'div', 'span', 'p')]
+    heads = [el for el in heads if DATE_ONLY_RE.match(el.get_text(' ', strip=True) or '')]
+    # 같은 날짜를 감싼 바깥 요소가 겹치지 않게 가장 안쪽만
+    heads = [h for h in heads if not any(o is not h and h in o.parents for o in heads)]
+    seen, uniq = set(), []
+    for h in heads:
+        if id(h) not in seen:
+            seen.add(id(h)); uniq.append(h)
+    heads = uniq
+    out = []
+
+    def date_of(el):
+        m = DATE_ONLY_RE.match(el.get_text(' ', strip=True))
+        return f'{m.group(1)}-{m.group(2)}-{m.group(3)}'
+
+    # 1) 표: 머리 칸들이 한 줄(tr)에 있고, 다음 줄에 같은 순서로 내용 칸
+    rows = {}
+    for h in heads:
+        cell = h if h.name in ('td', 'th') else h.find_parent(['td', 'th'])
+        tr = cell.find_parent('tr') if cell else None
+        if tr is not None:
+            rows.setdefault(id(tr), (tr, []))[1].append((cell, h))
+    for tr, cells in rows.values():
+        if len(cells) < 1:
+            continue
+        nxt = tr.find_next_sibling('tr')
+        while nxt is not None and not nxt.get_text(strip=True):
+            nxt = nxt.find_next_sibling('tr')
+        if nxt is None:
+            continue
+        head_cells = tr.find_all(['td', 'th'], recursive=False)
+        body_cells = nxt.find_all(['td', 'th'], recursive=False)
+        if len(head_cells) != len(body_cells):
+            continue
+        for cell, h in cells:
+            try:
+                i = head_cells.index(cell)
+            except ValueError:
+                continue
+            txt = html_to_text(body_cells[i]).strip()
+            if txt:
+                out.append({'date': date_of(h), 'text': txt})
+        if out:
+            break
+    # 2) 칸별 묶음: 날짜 하나만 품은 가장 바깥 조상의 글이 그 판의 내용
+    if not out:
+        for h in heads:
+            box = h
+            for anc in h.parents:
+                if anc.name in ('body', 'html', '[document]'):
+                    break
+                if sum(1 for x in heads if x is h or anc in x.parents) > 1:
+                    break
+                box = anc
+            txt = html_to_text(box).strip()
+            d = date_of(h)
+            txt = re.sub(r'^\s*' + re.escape(d) + r'\s*', '', txt)
+            if txt:
+                out.append({'date': d, 'text': txt})
+    out.sort(key=lambda v: v['date'])
+    return out
+
+
+def collect_rule_history(client, seq, old=None, log_sample=False):
+    """규정 하나의 조문별 연혁. 현재 판 번호(SEQ_HISTORY)가 old와 같으면 그대로 돌려준다."""
+    r = client.get(f'/lmxsrv/law/lawFullView.srv?SEQ={seq}')
+    if r is None or r.status_code != 200:
+        return None
+    m = re.search(r'SEQ_HISTORY=(\d+)', r.text)
+    if not m:
+        return None
+    hist = m.group(1)
+    if old and old.get('hist') == hist and old.get('articles'):
+        return old
+    rc = client.get(f'/lmxsrv/law/lawFullContent.srv?SEQ={seq}&SEQ_HISTORY={hist}')
+    if rc is None:
+        return None
+    ids = []
+    for cm in re.finditer(r'joHistory\.srv\?[^\'"]*?SEQ_CONTENTS=(\d+)', rc.text):
+        if cm.group(1) not in ids:
+            ids.append(cm.group(1))
+    if not ids:
+        return {'seq': seq, 'hist': hist, 'dates': [], 'articles': []}
+    # 연혁 날짜 범위(규정의 모든 판 날짜)는 첫 조항 연혁 화면의 선택 상자에서
+    rj = client.get(f'/lmxsrv/law/joHistory.srv?SEQ={seq}&SEQ_HISTORY={hist}&SEQ_CONTENTS={ids[0]}')
+    dates = sorted(set(re.findall(r'<option[^>]*value="(\d{8})"', rj.text if rj is not None else '')))
+    lo, hi = (dates[0], dates[-1]) if dates else ('19000101', dt.date.today().strftime('%Y%m%d'))
+    arts = []
+    for cid in ids:
+        rh = client.get(f'/lmxsrv/law/joHistoryContent.srv?SEQ={seq}&SEQ_CONTENTS={cid}&DATE_START={lo}&DATE_END={hi}')
+        if rh is None or rh.status_code != 200:
+            continue
+        vers = parse_jo_history(rh.text)
+        if not vers:
+            continue
+        hm = ART_HEAD_RE.match(vers[-1]['text'])
+        key = (f'{int(hm.group(1))}-{int(hm.group(2))}' if hm.group(2) else str(int(hm.group(1)))) if hm else ''
+        arts.append({'key': key, 'contents': cid, 'versions': vers})
+        if log_sample and len(vers) > 1 and log_sample is True:
+            log(f'    예) {key or cid}: 판 {len(vers)}개 ' + ', '.join(v['date'] for v in vers))
+            log('      ' + vers[0]['text'].replace('\n', ' / ')[:150])
+            log_sample = 'done'
+    return {'seq': seq, 'hist': hist, 'dates': [f'{d[:4]}-{d[4:6]}-{d[6:]}' for d in dates], 'articles': arts}
+
+
+def collect_history(args):
+    """rules.json의 규정마다 조문 연혁을 받아 --history-dir/<SEQ>.json으로 저장(바뀐 규정만)."""
+    want = set(s.strip() for s in (args.history_seqs or '').split(',') if s.strip())
+    src = args.rules_in or args.out
+    if os.path.exists(src):
+        with open(src, encoding='utf-8') as f:
+            rules = json.load(f)['rules']
+    elif want:  # 규정 목록 파일 없이 번호만으로(시험용)
+        rules = [{'seq': s, 'title': f'SEQ {s}'} for s in sorted(want)]
+    else:
+        sys.exit(f'규정 목록 파일이 없습니다: {src}')
+    client = Client(args.base, args.delay, verify=not args.insecure)
+    os.makedirs(args.history_dir, exist_ok=True)
+    todo = [r for r in rules if str(r.get('seq') or '').isdigit() and (not want or str(r['seq']) in want)]
+    if args.limit:
+        todo = todo[:args.limit]
+    changed = 0
+    for i, r in enumerate(todo, 1):
+        path = os.path.join(args.history_dir, f"{r['seq']}.json")
+        old = None
+        if os.path.exists(path) and not args.history_full:
+            try:
+                with open(path, encoding='utf-8') as f:
+                    old = json.load(f)
+            except ValueError:
+                old = None
+        got = collect_rule_history(client, r['seq'], old, log_sample=bool(want))
+        if got is None:
+            log(f"  [{i}/{len(todo)}] {r['title']}: 받지 못함")
+            continue
+        if got is old:
+            continue
+        got['title'] = r['title']
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(got, f, ensure_ascii=False, separators=(',', ':'))
+        changed += 1
+        nv = sum(len(a['versions']) for a in got['articles'])
+        log(f"  [{i}/{len(todo)}] {r['title']}: 판 날짜 {len(got['dates'])}개, 조문 {len(got['articles'])}개, 조문 판 {nv}개")
+    log(f'조문 연혁: 규정 {len(todo)}건 중 {changed}건 새로 받음 → {os.path.abspath(args.history_dir)}')
+
+
 def main():
     ap = argparse.ArgumentParser(description='청주대학교 규정관리시스템 규정 전문 수집기')
     ap.add_argument('--base', default=DEFAULT_BASE, help='규정관리시스템 주소 (기본: %(default)s)')
@@ -828,6 +991,10 @@ def main():
     ap.add_argument('--history-id', type=int, help='--history-probe와 함께: 이 SEQ_HISTORY 판도 받아 봄')
     ap.add_argument('--history-probe2', type=int, metavar='SEQ', help='조항 연혁·개정정보 화면 확인 (문제 확인용)')
     ap.add_argument('--article', type=int, help='--history-probe2와 함께: 조 번호')
+    ap.add_argument('--history-dir', help='조문 연혁(과거 판 문구)을 이 폴더에 규정별로 저장 (예: rules/data/history)')
+    ap.add_argument('--history-seqs', help='--history-dir와 함께: 이 SEQ만 (쉼표로 구분, 예: 23)')
+    ap.add_argument('--history-full', action='store_true', help='--history-dir와 함께: 받아 둔 연혁도 다시 받기')
+    ap.add_argument('--rules-in', help='--history-dir와 함께: 규정 목록 파일 (기본: --out 파일)')
     ap.add_argument('--from-dir', help='브라우저로 저장한 규정 HTML/TXT 파일 폴더에서 추출')
     args = ap.parse_args()
 
@@ -837,6 +1004,8 @@ def main():
         return history_probe(args)
     if args.history_probe2:
         return history_probe2(args)
+    if args.history_dir and (args.history_seqs or args.rules_in):
+        return collect_history(args)
 
     if args.from_dir:
         rules = from_dir(args.from_dir)
