@@ -620,6 +620,122 @@ def debug_page(args):
             print(f"  {a['name']}  주소: {a.get('url') or '(없음)'}" + (f"  링크: {a['link']}" if a.get('link') else ''))
 
 
+HIST_RE = re.compile(r'SEQ_HISTORY', re.I)
+HIST_LIST_GUESSES = [
+    '/lmxsrv/law/lawHistoryList.srv?SEQ={seq}', '/lmxsrv/law/lawHistory.srv?SEQ={seq}',
+    '/lmxsrv/law/historyList.srv?SEQ={seq}', '/lmxsrv/law/lawHistoryView.srv?SEQ={seq}',
+    '/lmxsrv/law/lawRevision.srv?SEQ={seq}', '/lmxsrv/law/lawYeonhyeok.srv?SEQ={seq}',
+]
+
+
+def history_probe(args):
+    """규정 개정 판(SEQ_HISTORY) 목록을 어디서 얻을 수 있는지 확인한다(문제 확인용).
+    결과를 history_probe.txt와 history_probe_*.html로 저장한다."""
+    client = Client(args.base, 0.3, verify=not args.insecure)
+    seq = args.history_probe
+    out = []
+
+    def say(*a):
+        line = ' '.join(str(x) for x in a)
+        print(line)
+        out.append(line)
+
+    def hist_context(name, html, limit=12):
+        hits = [m.start() for m in HIST_RE.finditer(html or '')]
+        say(f'  SEQ_HISTORY 표시 {len(hits)}곳')
+        for pos in hits[:limit]:
+            say('   …' + re.sub(r'\s+', ' ', html[max(0, pos - 160):pos + 160]) + '…')
+        nums = sorted(set(int(x) for x in re.findall(r'SEQ_HISTORY\W{0,6}(\d+)', html or '', re.I)))
+        if nums:
+            say(f'  찾은 SEQ_HISTORY 번호 {len(nums)}개: {nums[:40]}')
+        return nums
+
+    def save(name, html):
+        fn = f'history_probe_{name}.html'
+        with open(fn, 'w', encoding='utf-8') as f:
+            f.write(html or '')
+        return fn
+
+    say(f'=== 1) 현재 규정 보기 SEQ={seq} ===')
+    r = client.get(f'/lmxsrv/law/lawFullView.srv?SEQ={seq}')
+    if r is not None:
+        say(f'  주소 {r.url} 상태 {r.status_code} 길이 {len(r.text)} → {save("current", r.text)}')
+        hist_context('current', r.text)
+        soup = BeautifulSoup(r.text, 'html.parser')
+        for fr in soup.find_all(['iframe', 'frame']):
+            src = fr.get('src')
+            if src:
+                rr = client.get(urljoin(r.url, src))
+                if rr is not None:
+                    say(f'  안쪽 프레임 {rr.url} 상태 {rr.status_code} 길이 {len(rr.text)} → {save("frame_" + str(len(out)), rr.text)}')
+                    hist_context('frame', rr.text)
+        for sel in soup.find_all('select'):
+            opts = [(o.get('value'), o.get_text(' ', strip=True)) for o in sel.find_all('option')]
+            say(f'  선택 상자 name={sel.get("name")} id={sel.get("id")} 항목 {len(opts)}개: {opts[:8]}')
+
+    say('\n=== 2) 개정 이력 목록 주소 추측 ===')
+    for tpl in HIST_LIST_GUESSES:
+        r = client.get(tpl.format(seq=seq))
+        if r is None:
+            continue
+        say(f'  {tpl.format(seq=seq)} → 상태 {r.status_code} 길이 {len(r.text)}')
+        if r.status_code == 200 and HIST_RE.search(r.text):
+            save('guess', r.text)
+            hist_context('guess', r.text)
+
+    say('\n=== 3) 최신제·개정정보 목록 ===')
+    r = client.get(START_PATH)
+    if r is not None:
+        soup = BeautifulSoup(r.text, 'html.parser')
+        cands = []
+        for a in soup.find_all('a'):
+            t = a.get_text(' ', strip=True)
+            href = a.get('href') or ''
+            onclick = a.get('onclick') or ''
+            if re.search(r'제\s*·?\s*개정|규정정보|최신', t):
+                cands.append((t, href, onclick))
+        say(f'  메인에서 찾은 메뉴 {len(cands)}개')
+        for t, href, oc in cands[:15]:
+            say(f'   [{t}] href={href[:150]} onclick={oc[:150]}')
+        tried = set()
+        for t, href, oc in cands:
+            m = re.search(r"(/lmxsrv/[^'\"\s)]+)", href + ' ' + oc)
+            if not m or m.group(1) in tried:
+                continue
+            tried.add(m.group(1))
+            rr = client.get(m.group(1))
+            if rr is None:
+                continue
+            say(f'  {m.group(1)} → 상태 {rr.status_code} 길이 {len(rr.text)} → {save("list_" + str(len(tried)), rr.text)}')
+            hist_context('list', rr.text, limit=4)
+            forms = BeautifulSoup(rr.text, 'html.parser').find_all('form')
+            for fm in forms[:3]:
+                say(f'   form action={fm.get("action")} method={fm.get("method")} 입력={[i.get("name") for i in fm.find_all("input")][:15]}')
+            scripts = re.findall(r'function\s+(\w*(?:page|Page|list|List|search|Search|go|Go)\w*)\s*\([^)]*\)\s*\{[^}]{0,300}', rr.text)
+            for sc in scripts[:6]:
+                say(f'   스크립트 함수: {sc}')
+            if len(tried) >= 6:
+                break
+
+    hist = args.history_id
+    if hist:
+        say(f'\n=== 4) 과거 판 SEQ={seq}&SEQ_HISTORY={hist} ===')
+        r = client.get(f'/lmxsrv/law/lawFullView.srv?SEQ={seq}&SEQ_HISTORY={hist}')
+        if r is not None:
+            say(f'  상태 {r.status_code} 길이 {len(r.text)} → {save("old", r.text)}')
+            got = extract_rule(client, r.text, r.url)
+            if got:
+                lines = [l for l in got['text'].split('\n') if l.strip()]
+                say(f'  규정명 {got["title"]} / 조문 글자 {body_score(got["text"])}')
+                for l in lines[:6]:
+                    say('   ' + l[:120])
+                dates = re.findall(r'(\d{4})\s*[.\-년]\s*(\d{1,2})\s*[.\-월]\s*(\d{1,2})', r.text)
+                say(f'  페이지 속 날짜(앞 10개): {[".".join(d) for d in dates[:10]]}')
+    with open('history_probe.txt', 'w', encoding='utf-8') as f:
+        f.write('\n'.join(out))
+    print('\n결과를 history_probe.txt에 저장했습니다. 이 파일을 보내 주세요.')
+
+
 def main():
     ap = argparse.ArgumentParser(description='청주대학교 규정관리시스템 규정 전문 수집기')
     ap.add_argument('--base', default=DEFAULT_BASE, help='규정관리시스템 주소 (기본: %(default)s)')
@@ -634,11 +750,15 @@ def main():
     ap.add_argument('--delay', type=float, default=0.5, help='요청 간 대기(초)')
     ap.add_argument('--insecure', action='store_true', help='서버 인증서 검증 생략 (인증서 오류가 날 때만)')
     ap.add_argument('--debug', type=int, metavar='SEQ', help='해당 SEQ 페이지의 규정명 후보와 본문 앞부분만 출력 (문제 확인용)')
+    ap.add_argument('--history-probe', type=int, metavar='SEQ', help='개정 판(SEQ_HISTORY) 목록을 얻을 곳을 확인 (문제 확인용)')
+    ap.add_argument('--history-id', type=int, help='--history-probe와 함께: 이 SEQ_HISTORY 판도 받아 봄')
     ap.add_argument('--from-dir', help='브라우저로 저장한 규정 HTML/TXT 파일 폴더에서 추출')
     args = ap.parse_args()
 
     if args.debug:
         return debug_page(args)
+    if args.history_probe:
+        return history_probe(args)
 
     if args.from_dir:
         rules = from_dir(args.from_dir)
