@@ -718,11 +718,16 @@ $('#perChips').addEventListener('click', e => {
 
 const REV_BADGE = { 개정: 'b-blue', 신설: 'b-green', 삭제: 'b-red', 제정: 'b-gray' };
 function revHit(x, showRule) {
-  const snip = x.article.text.replace(/\s+/g, ' ').slice(0, 90);
+  const cut = (t, n) => { t = t.replace(/\s+/g, ' '); return t.length > n ? t.slice(0, n) + '…' : t; };
+  // 개정된 항이 있으면 항마다 날짜와 그 항의 첫머리를 보여준다(항이 하나뿐인 조는 조 단위로)
+  const paras = (x.paras || []);
+  const byPara = paras.length && !(paras.length === 1 && paras[0].no === '①' && !/[②-⑳]/.test(x.article.text));
   return `<div class="hit" data-open="${esc(x.rule.id)}" data-art="${esc(x.article.key)}">
     <span class="badge ${REV_BADGE[x.kind] || 'b-blue'}">${esc(x.date)} ${esc(x.kind)}${x.estimated ? '(추정)' : ''}</span>
     ${showRule ? `<b>${esc(x.rule.title)}</b> ` : ''}<b>${esc(x.article.no)}${x.article.title ? '(' + esc(x.article.title) + ')' : ''}</b>
-    <span class="muted">${esc(snip)}${x.article.text.length > 90 ? '…' : ''}</span>
+    ${byPara
+      ? paras.map(p => `<div class="small" style="margin-top:4px"><b>${esc(p.no)}항</b> <span class="muted">${esc(p.date)} ${esc(p.kind)} · ${esc(cut(p.text.replace(/^[①-⑳]\s*/, ''), 70))}</span></div>`).join('')
+      : `<span class="muted">${esc(cut(x.article.text, 90))}</span>`}
   </div>`;
 }
 
@@ -734,7 +739,7 @@ function renderPeriod() {
   const from = isoToDot($('#perFrom').value), to = isoToDot($('#perTo').value);
   const list = E.revisedArticles(index, { rule, from, to, category: rule ? '' : $('#catFilter').value, includeEnacted: $('#perEnacted').checked });
   const range = from || to ? `${from || '처음'} ~ ${to || '현재'}` : '전체 기간';
-  const note = '<p class="muted small" style="margin:4px 4px 10px">조문 끝의 개정 표시("(변경 2019. 5. 7.)", "[전문개정 …]" 등) 중 가장 최근 날짜를 그 조문의 최종 개정일로 봅니다. 개정 표시가 없는 조문은 빠집니다.</p>';
+  const note = '<p class="muted small" style="margin:4px 4px 10px">조문의 개정 표시("(변경 2019. 5. 7.)", "[전문개정 …]", "(변경:24.02.29)" 등)를 읽어, 기간 안에 개정 날짜가 있는 조문을 보여 줍니다. 항(①②…)마다 표시가 있으면 바뀐 항과 날짜를 함께 보여 줍니다. 개정 표시가 없는 조문은 빠집니다.</p>';
   if (!list.length) {
     box.innerHTML = `<div class="card empty"><div class="icon">📅</div><p class="muted">${rule ? `「${esc(rule.title)}」에서 ` : ''}${esc(range)}에 개정된 조문이 없습니다.</p></div>` + note;
     return;
