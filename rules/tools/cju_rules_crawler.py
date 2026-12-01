@@ -949,6 +949,7 @@ def collect_history(args):
     if args.limit:
         todo = todo[:args.limit]
     changed = 0
+    changed_seqs = []
     for i, r in enumerate(todo, 1):
         path = os.path.join(args.history_dir, f"{r['seq']}.json")
         old = None
@@ -968,8 +969,25 @@ def collect_history(args):
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(got, f, ensure_ascii=False, separators=(',', ':'))
         changed += 1
+        changed_seqs.append(str(r['seq']))
         nv = sum(len(a['versions']) for a in got['articles'])
         log(f"  [{i}/{len(todo)}] {r['title']}: 판 날짜 {len(got['dates'])}개, 조문 {len(got['articles'])}개, 조문 판 {nv}개")
+    # 업로드용: 이번에 바뀐 규정 목록과 전체 색인(앱이 연혁 파일이 있는 규정을 알 수 있게)
+    with open(os.path.join(args.history_dir, '_changed.json'), 'w', encoding='utf-8') as f:
+        json.dump(changed_seqs, f)
+    index = {}
+    for fn in os.listdir(args.history_dir):
+        if re.match(r'^\d+\.json$', fn):
+            try:
+                with open(os.path.join(args.history_dir, fn), encoding='utf-8') as f:
+                    d = json.load(f)
+                index[d['seq']] = {'title': d.get('title', ''), 'hist': d.get('hist', ''),
+                                   'from': (d.get('dates') or [''])[0], 'to': (d.get('dates') or [''])[-1],
+                                   'articles': len(d.get('articles') or [])}
+            except (ValueError, KeyError, OSError):
+                pass
+    with open(os.path.join(args.history_dir, 'index.json'), 'w', encoding='utf-8') as f:
+        json.dump({'updatedAt': dt.date.today().isoformat(), 'rules': index}, f, ensure_ascii=False, separators=(',', ':'))
     log(f'조문 연혁: 규정 {len(todo)}건 중 {changed}건 새로 받음 → {os.path.abspath(args.history_dir)}')
 
 

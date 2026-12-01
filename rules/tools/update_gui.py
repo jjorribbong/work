@@ -28,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'cju-rules')
 CONFIG_PATH = os.path.join(CONFIG_DIR, 'config.json')
 WORK_DIR = os.path.join(CONFIG_DIR, 'data')
+HISTORY_DIR = os.path.join(CONFIG_DIR, 'history')  # 받아 둔 연혁은 계속 둬서 다음엔 바뀐 규정만 받는다
 
 DEFAULTS = {
     'oc': '',               # 국가법령정보센터 Open API 인증키
@@ -40,6 +41,7 @@ DEFAULTS = {
     'api': 'https://api.github.com',
     'crawler_args': [],     # 수집 프로그램에 덧붙일 옵션(예: ["--scan", "1-600"])
     'law_args': [],         # 법령 확인 프로그램에 덧붙일 옵션
+    'history': True,        # 조문 연혁(과거 판 문구) 받기
 }
 TOOLS = ('cju_rules_crawler.py', 'law_check.py')
 MIN_RATIO = 0.8  # 수집 결과가 기존 규정 수의 80% 미만이면 업로드하지 않는다(수집 실패 방지)
@@ -313,6 +315,23 @@ def update(cfg, log, stop=None):
                         '학교 사이트 접속 상태를 확인한 뒤 다시 시도해 주세요.')
     added, removed, changed = rules_summary(old_rules, new_rules)
 
+    # 2-1) 조문 연혁(과거 판 문구): 현재 판이 바뀐 규정만 받는다. 실패해도 나머지 업데이트는 계속한다.
+    hist_changed = []
+    if cfg.get('history', True):
+        first = not os.path.exists(os.path.join(HISTORY_DIR, 'index.json'))
+        log('■ 조문 연혁을 받는 중…' + (' (처음 한 번은 40분 정도 걸립니다. 중간에 멈춰도 다음에 이어서 받습니다)' if first else ''))
+        try:
+            run_tool([os.path.join(tool_dir, 'cju_rules_crawler.py'), '--history-dir', HISTORY_DIR, '--rules-in', rules_path]
+                     + list(cfg.get('crawler_args') or []), log, stop)
+            with open(os.path.join(HISTORY_DIR, '_changed.json'), encoding='utf-8') as f:
+                hist_changed = json.load(f)
+        except StepError as e:
+            if stop.is_set():
+                raise
+            log(f'  ! 조문 연혁을 받지 못했습니다(나머지는 계속합니다): {e}')
+        except (OSError, ValueError):
+            pass
+
     # 3) 법령 확인
     new_laws = None
     law_event = None
@@ -344,6 +363,20 @@ def update(cfg, log, stop=None):
     log('■ GitHub에 올리는 중…')
     today = dt.date.today().isoformat()
     uploaded = []
+    if hist_changed:
+        files = {}
+        for sq in hist_changed:
+            with open(os.path.join(HISTORY_DIR, f'{sq}.json'), 'rb') as f:
+                files[f"{cfg['data_path']}/history/{sq}.json"] = f.read()
+        with open(os.path.join(HISTORY_DIR, 'index.json'), 'rb') as f:
+            files[f"{cfg['data_path']}/history/index.json"] = f.read()
+        for i in range(0, len(hist_changed), 60):  # 한 커밋에 너무 많지 않게 나눠 올린다
+            part = {k: v for k, v in files.items() if any(k.endswith(f'/{sq}.json') for sq in hist_changed[i:i + 60])}
+            if i + 60 >= len(hist_changed):
+                part[f"{cfg['data_path']}/history/index.json"] = files[f"{cfg['data_path']}/history/index.json"]
+            gh.commit_files(part, f'조문 연혁 갱신 ({today}): 규정 {len(part) - (1 if i + 60 >= len(hist_changed) else 0)}건')
+        uploaded.append(f'조문 연혁 {len(hist_changed)}건')
+        log(f'  조문 연혁 {len(hist_changed)}건을 올렸습니다.')
     if old_rules and same_rules(old_rules, new_rules):
         log('  규정: 바뀐 내용이 없어 올리지 않습니다.')
     else:

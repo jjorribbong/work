@@ -739,6 +739,103 @@ function revHit(x, showRule) {
   </div>`;
 }
 
+
+/* ---------- 조문 연혁(과거 판 문구): data/history/<SEQ>.json ---------- */
+let historyIndex;                 // undefined: 아직 안 읽음, null: 없음
+const historyCache = new Map();
+async function loadHistoryIndex() {
+  if (historyIndex !== undefined) return historyIndex;
+  try {
+    const r = await fetch(DATA + 'history/index.json', { cache: 'no-cache' });
+    historyIndex = r.ok ? (await r.json()).rules || null : null;
+  } catch (e) { historyIndex = null; }
+  return historyIndex;
+}
+const ruleSeq = rule => String(rule.id || '').replace(/^seq/, '');
+async function loadRuleHistory(rule) {
+  const seq = ruleSeq(rule);
+  const idx = await loadHistoryIndex();
+  if (!idx || !idx[seq]) return null;
+  if (!historyCache.has(seq)) {
+    try {
+      const r = await fetch(DATA + `history/${seq}.json`, { cache: 'no-cache' });
+      historyCache.set(seq, r.ok ? await r.json() : null);
+    } catch (e) { historyCache.set(seq, null); }
+  }
+  return historyCache.get(seq);
+}
+// 판 문구를 항(①…)으로. 항이 없으면 조 본문 하나. 첫 줄의 "제N조 (제목)"은 뺀다.
+function histUnits(text) {
+  const body = String(text || '').replace(/^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:\([^()\n]*\))?[^\n]*\n?/, '').trim();
+  const ps = E.paragraphRevisions(body);
+  if (!ps.length) return [{ no: '', text: body }];
+  return ps.map(p => ({ no: p.no, text: p.text.replace(/^[①-⑳]\s*/, '').trim() }));
+}
+// 비교용: 개정 표시·띄어쓰기 차이는 무시
+const histNorm = t => String(t || '').replace(/[(\[<（][^()\[\]<>（）]*\d{2,4}\s*[.\-]\s*\d{1,2}\s*[.\-]\s*\d{1,2}[^()\[\]<>（）]*[)\]>）]/g, '').replace(/\s+/g, '');
+/**
+ * 기간 안에 문구가 바뀐 조·항. 항마다 [기간 전 마지막 판, 기간 안의 바뀐 판들]
+ * @returns [{key, title, units: [{no, entries: [{date, text, prev, before}]}]}]
+ */
+function historyChanges(hist, from, to) {
+  const f = (from || '0000.00.00').replace(/\./g, '-'), t = (to || '9999.99.99').replace(/\./g, '-');
+  const out = [];
+  for (const a of hist.articles || []) {
+    const vers = (a.versions || []).slice().sort((x, y) => x.date.localeCompare(y.date));
+    if (!vers.length) continue;
+    const head = (vers[vers.length - 1].text.match(/^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:\(([^()\n]*)\))?/) || [])[1] || '';
+    const nos = [];
+    const per = vers.map(v => { const m = new Map(histUnits(v.text).map(u => [u.no, u.text])); for (const k of m.keys()) if (!nos.includes(k)) nos.push(k); return m; });
+    const units = [];
+    for (const no of nos) {
+      const entries = [];
+      let prev = null, prevNorm = null, before = null;
+      vers.forEach((v, i) => {
+        const txt = per[i].has(no) ? per[i].get(no) : '';
+        const n = histNorm(txt);
+        if (prevNorm !== null && n === prevNorm) return;
+        if (v.date < f) { before = { date: v.date, text: txt }; }
+        else if (v.date <= t) {
+          if (!entries.length && before) entries.push(Object.assign({ before: true, prev: null }, before));
+          entries.push({ date: v.date, text: txt, prev: entries.length ? entries[entries.length - 1].text : (before ? before.text : null), first: prevNorm === null });
+        }
+        prev = txt; prevNorm = n;
+      });
+      if (entries.some(e => !e.before)) units.push({ no, entries });
+    }
+    if (units.length) out.push({ key: a.key, title: head, units });
+  }
+  const num = k => String(k || '').split('-').map(Number);
+  return out.sort((x, y) => { const [a1, a2 = 0] = num(x.key), [b1, b2 = 0] = num(y.key); return a1 - b1 || a2 - b2; });
+}
+function historyHtml(rule, list, range) {
+  const nChange = list.reduce((s, a) => s + a.units.reduce((t, u) => t + u.entries.filter(e => !e.before).length, 0), 0);
+  const fmt = d => d.replace(/-/g, '.');
+  return `<div class="result-count">「${esc(rule.title)}」 · ${esc(range)} · 조문 ${list.length}개 · 바뀐 횟수 ${nChange}</div>
+    <p class="muted small" style="margin:4px 4px 10px">규정관리시스템의 조항 연혁에서 판마다의 문구를 비교했습니다. 항마다 기간 전 마지막 문구(회색)와 기간 안에 바뀐 판을 차례로 보여 주며, 앞 판과 달라진 부분은 <del>삭제</del>·<ins>추가</ins>로 표시합니다. 날짜는 판(개정) 날짜입니다.</p>
+    <div class="list">${list.map(a => `<div class="item">
+      <div class="t" data-open="${esc(rule.id)}" data-art="${esc(a.key)}">${esc(E.artLabel(a.key))}${a.title ? `(${esc(a.title)})` : ''}</div>
+      ${a.units.map(u => `<div style="margin-top:8px">${u.no ? `<div class="small"><b>${esc(u.no)}항</b></div>` : ''}
+        ${u.entries.map(e => {
+          const body = e.before ? esc(e.text || '(없음)')
+            : !e.text ? '<span class="muted">(삭제)</span>'
+            : e.prev ? diffHtml(e.prev, e.text)[1]
+            : `<ins>${esc(e.text)}</ins>`;
+          const tag = e.before ? '<span class="badge b-gray">기간 전</span>' : !e.text ? '<span class="badge b-red">삭제</span>' : !e.prev ? '<span class="badge b-green">신설</span>' : '<span class="badge b-blue">개정</span>';
+          return `<div class="hit" style="${e.before ? 'opacity:.7' : ''}"><div class="small">${esc(fmt(e.date))} 판 ${tag}</div><div class="small" style="margin-top:2px;white-space:pre-wrap">${body}</div>
+            ${!e.before && e.prev && e.text ? `<details class="small muted" style="margin-top:2px"><summary>앞 판 문구</summary><div style="white-space:pre-wrap">${diffHtml(e.prev, e.text)[0]}</div></details>` : ''}</div>`;
+        }).join('')}</div>`).join('')}
+    </div>`).join('')}</div>`;
+}
+async function renderPeriodHistory(rule, from, to, range, token) {
+  const hist = await loadRuleHistory(rule);
+  if (!hist || token !== periodToken) return;
+  const list = historyChanges(hist, from, to);
+  $('#searchResults').innerHTML = list.length ? historyHtml(rule, list, range)
+    : `<div class="card empty"><div class="icon">📅</div><p class="muted">「${esc(rule.title)}」에서 ${esc(range)}에 문구가 바뀐 조문이 없습니다.</p></div>`;
+}
+let periodToken = 0;
+
 function renderPeriod() {
   const box = $('#searchResults');
   const name = $('#perRule').value.trim();
@@ -747,6 +844,9 @@ function renderPeriod() {
   const from = isoToDot($('#perFrom').value), to = isoToDot($('#perTo').value);
   const list = E.revisedArticles(index, { rule, from, to, category: rule ? '' : $('#catFilter').value, includeEnacted: $('#perEnacted').checked });
   const range = from || to ? `${from || '처음'} ~ ${to || '현재'}` : '전체 기간';
+  const token = ++periodToken;
+  // 조문 연혁(과거 판 문구)을 받아 둔 규정은 판별 문구 비교로 바꿔 보여 준다
+  if (rule) loadHistoryIndex().then(idx => { if (idx && idx[ruleSeq(rule)]) renderPeriodHistory(rule, from, to, range, token); });
   const note = '<p class="muted small" style="margin:4px 4px 10px">조문의 개정 표시("(변경 2019. 5. 7.)", "[전문개정 …]", "(변경:24.02.29)" 등)를 읽어, 기간 안에 개정 날짜가 있는 조문을 보여 줍니다. 항(①②…)마다 표시가 있으면 바뀐 항과 그 항의 개정이력을 함께 보여 줍니다(검색 기간 안의 날짜는 굵게). 개정 표시가 없는 조문은 빠집니다.</p>';
   if (!list.length) {
     box.innerHTML = `<div class="card empty"><div class="icon">📅</div><p class="muted">${rule ? `「${esc(rule.title)}」에서 ` : ''}${esc(range)}에 개정된 조문이 없습니다.</p></div>` + note;
