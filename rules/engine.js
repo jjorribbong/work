@@ -255,7 +255,7 @@
     REV_NOTE_RE.lastIndex = 0;
     while ((m = REV_NOTE_RE.exec(String(text || '')))) {
       const note = m[1];
-      if (!/신설|변경|개정|삭제/.test(note)) continue;
+      if (!/신설|변경|개정|삭제/.test(note) && !/[가-힣]\s*:\s*\d{2,4}\s*\./.test(note)) continue;
       const kws = [];
       let k;
       REV_KW_RE.lastIndex = 0;
@@ -278,6 +278,20 @@
    * @param opts {from, to: 'YYYY.MM.DD', rule: 규정(없으면 전체), category, includeEnacted: 개정 표시가 없는 조문은 규정 제정일로 봄}
    * @returns [{rule, article, date, kind, estimated}] 최근 순
    */
+  const PARA_RE = /(?:^|\n)\s*([①-⑳])/g;
+  /** 조문을 항(①…)으로 나눠 항마다 개정 표시를 읽는다. [{no:'③', text, revision}] (항이 없으면 []) */
+  function paragraphRevisions(text) {
+    const t = String(text || '');
+    const marks = [];
+    let m;
+    PARA_RE.lastIndex = 0;
+    while ((m = PARA_RE.exec(t))) marks.push({ no: m[1], pos: m.index + m[0].length - 1 });
+    return marks.map((x, i) => {
+      const seg = t.slice(x.pos, i + 1 < marks.length ? marks[i + 1].pos : t.length).trim();
+      return { no: x.no, text: seg, revision: articleRevision(seg) };
+    });
+  }
+
   function revisedArticles(index, opts) {
     opts = opts || {};
     const out = [];
@@ -289,8 +303,17 @@
         let rev = a.revision;
         let estimated = false;
         if (!rev && opts.includeEnacted && r.enacted) { rev = { date: r.enacted, kind: '제정' }; estimated = true; }
-        if (!rev || rev.date < from || rev.date > to) continue;
-        out.push({ rule: r, article: a, date: rev.date, kind: rev.kind, estimated, dates: rev.dates || [rev.date] });
+        if (!rev) continue;
+        // 조의 최근 날짜뿐 아니라 기간 안의 개정 날짜가 하나라도 있으면 넣고, 그중 가장 최근 날짜를 보인다
+        const inRange = (rev.dates || [rev.date]).filter(d => d >= from && d <= to);
+        if (!inRange.length) continue;
+        const date = inRange[inRange.length - 1];
+        // 어느 항이 바뀌었는지(항마다 기간 안의 최근 날짜)
+        const paras = estimated ? [] : paragraphRevisions(a.text).map(p => {
+          const ds = p.revision ? p.revision.dates.filter(d => d >= from && d <= to) : [];
+          return ds.length ? { no: p.no, text: p.text, date: ds[ds.length - 1], kind: ds[ds.length - 1] === p.revision.date ? p.revision.kind : '개정', dates: p.revision.dates } : null;
+        }).filter(Boolean);
+        out.push({ rule: r, article: a, date, kind: date === rev.date ? rev.kind : '개정', estimated, dates: rev.dates || [rev.date], inRange, from, to, paras });
       }
     }
     return out.sort((x, y) => y.date.localeCompare(x.date) || x.rule.title.localeCompare(y.rule.title, 'ko'));
@@ -1477,7 +1500,7 @@
     reviewKey, issueReviewKey, reviewHash, issueReviewHash, issueTargetText, textHash: fnv,
     contentFindings, citeRelevance,
     limitPairs, lawLimits,
-    relatedLaws, compareWithLaws, articleRevision, revisedArticles,
+    relatedLaws, compareWithLaws, articleRevision, paragraphRevisions, revisedArticles,
     normTitle, looseRegex, escapeRegex, artKey, artLabel,
     parseRuleText, normalizeRule, buildIndex, findRuleByName, findArticle,
     parseQuery, makeMatchers, search, snippet,
