@@ -1,6 +1,6 @@
 {
  "source": "국가법령정보센터 Open API (law.go.kr)",
- "checkedAt": "2026-11-20T19:42:51+09:00",
+ "checkedAt": "2026-12-01T14:57:01+09:00",
  "laws": {
   "강사운영규정": {
    "name": "강사운영규정",
@@ -63,6 +63,19 @@
    "text": "lawtext/a8a9684bed50.json",
    "textHash": "ff43cad5f1d7b9154ab456cf2106361423f349cb",
    "articleCount": 142
+  },
+  "계약학고설치운영규정": {
+   "name": "계약학고 설치·운영 규정",
+   "found": false,
+   "similar": [
+    "계약학과 설치·운영 규정"
+   ],
+   "from": [
+    "계약학과설치운영규정"
+   ],
+   "articles": [
+    "2"
+   ]
   },
   "고등교육법": {
    "name": "고등교육법",
@@ -165,6 +178,12 @@
      "no": "제14조",
      "title": "학점당 이수시간",
      "text": "제14조(학점당 이수시간)\n① 법 제21조제3항에 따른 학점당 필요한 이수시간은 학교가 교육과정의 특성을 고려하여 교과별로 정하되, 매 학기 최소 15시간 이상으로 한다. <개정 2018.5.28>\n② 학생의 출석 등 제1항에 따른 학점당 필요한 이수시간의 이수 인정에 필요한 사항은 학칙으로 정한다.",
+     "deleted": false
+    },
+    "14-2": {
+     "no": "제14조의2",
+     "title": "수업 등",
+     "text": "제14조의2(수업 등)\n① 법 제22조제1항 및 제2항에 따라 원격수업 또는 학교 밖에서 이루어지는 수업의 방법에 관하여 학칙으로 정하려는 경우에는 수업 운영, 학사 관리, 교육 시설ㆍ설비 및 그 밖에 교육부장관이 정하는 사항에 관하여 교육부장관이 정하는 기준에 따라야 한다. <개정 2024.2.20>\n② 법 제22조제1항 및 제2항에 따른 학교 밖에서 이루어지는 수업은 학교에 출석하기 곤란한 학생을 대상으로 하는 이동수업과 관계 지방자치단체ㆍ산업체ㆍ연구기관 등과 협약을 맺고 그 협약 기관 등의 시설을 활용하는 협동수업으로 구분한다. <신설 2024.2.20>",
      "deleted": false
     },
     "15": {
@@ -611,16 +630,16 @@
    "found": true,
    "type": "법률",
    "current": true,
-   "enforced": "20261008",
-   "promulgated": "20260407",
+   "enforced": "20261127",
+   "promulgated": "20260526",
    "url": "https://www.law.go.kr/법령/국민건강보험법",
    "from": [
     "비전임교원의 임용 등에 관한 규정"
    ],
    "articles": {},
    "text": "lawtext/e87d39a8014c.json",
-   "textHash": "97d5484648873fe2a6ec3bde9f8fdd60f395f1e0",
-   "articleCount": 150
+   "textHash": "ec661fb6e9e2dbfc1d3f9ae10f4bd612e20e9416",
+   "articleCount": 152
   },
   "군인재해보상법": {
    "name": "군인 재해보상법",
@@ -759,13 +778,13 @@
    "found": true,
    "type": "법률",
    "current": true,
-   "enforced": "20260918",
-   "promulgated": "20260317",
+   "enforced": "20261127",
+   "promulgated": "20260526",
    "url": "https://www.law.go.kr/법령/남녀고용평등과일ㆍ가정양립지원에관한법률",
    "from": [],
    "articles": {},
    "text": "lawtext/1014f5857d4d.json",
-   "textHash": "bbffdd5d6a6f10bf0105a8b8c5c471791a625bd9",
+   "textHash": "3be7f6ba7503968c27d1d2db7955ee4ae3a60bdd",
    "articleCount": 72
   },
   "대학교원자격기준등에관한규정": {
@@ -1790,9 +1809,7 @@
    "enforced": "20260512",
    "promulgated": "20251111",
    "url": "https://www.law.go.kr/법령/평생교육법",
-   "from": [
-    "계약학과설치운영규정"
-   ],
+   "from": [],
    "articles": {},
    "text": "lawtext/25917102e321.json",
    "textHash": "e7be6efeb2c61052dd63ec30382ce2904d7a55d9",
