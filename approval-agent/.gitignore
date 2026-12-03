@@ -1,8 +1,0 @@
-.venv/
-state/
-logs/
-output/
-.running.lock
-STOP
-__pycache__/
-*.xlsx
