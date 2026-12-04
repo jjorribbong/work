@@ -929,6 +929,22 @@ def collect_rule_history(client, seq, old=None, log_sample=False):
             log(f'    예) {key or cid}: 판 {len(vers)}개 ' + ', '.join(v['date'] for v in vers))
             log('      ' + vers[0]['text'].replace('\n', ' / ')[:150])
             log_sample = 'done'
+    # 이어진 조(제43조·제43조의2…)의 연혁이 한 묶음으로 오므로, 판마다 자기 조 번호로 다시 나누고 겹친 판은 하나만
+    groups = {}
+    for a in arts:
+        for v in a['versions']:
+            hm = ART_HEAD_RE.match(v['text'])
+            k = (f'{int(hm.group(1))}-{int(hm.group(2))}' if hm.group(2) else str(int(hm.group(1)))) if hm else a['key']
+            g = groups.setdefault(k, {'key': k, 'contents': a['contents'], 'versions': [], '_seen': set()})
+            sig = (v['date'], re.sub(r'\s+', '', v['text']))
+            if sig not in g['_seen']:
+                g['_seen'].add(sig)
+                g['versions'].append(v)
+    arts = []
+    for g in groups.values():
+        g.pop('_seen')
+        g['versions'].sort(key=lambda v: v['date'])
+        arts.append(g)
     return {'seq': seq, 'hist': hist, 'dates': [f'{d[:4]}-{d[4:6]}-{d[6:]}' for d in dates], 'articles': arts}
 
 
