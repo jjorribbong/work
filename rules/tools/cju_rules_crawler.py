@@ -971,7 +971,7 @@ FILE_MAX = 15 * 1024 * 1024
 
 def collect_files(args):
     """별표·서식 파일을 --files-dir/<파일번호>.<확장자>로 받는다(받아 둔 파일은 건너뜀).
-    규정관리시스템은 휴대폰·학교 밖에서 파일 받기를 끊는 일이 있어, 받은 파일을 규정집 사이트에 함께 올려 앱이 바로 연다."""
+    규정관리시스템은 학교 밖(LTE 등)에서 파일 받기를 끊어, 받은 파일을 규정집 사이트에 함께 올려 앱이 바로 연다."""
     with open(args.rules_in or args.out, encoding='utf-8') as f:
         data = json.load(f)
     client = Client(args.base, args.delay, verify=not args.insecure)

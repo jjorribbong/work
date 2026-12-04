@@ -334,7 +334,7 @@ def update(cfg, log, stop=None):
         except (OSError, ValueError):
             pass
 
-    # 2-2) 별표·서식 파일: 규정관리시스템이 휴대폰에서 파일 받기를 끊어서, 받아 둔 파일을 사이트에 함께 올린다.
+    # 2-2) 별표·서식 파일: 규정관리시스템이 학교 밖에서 파일 받기를 끊어서, 받아 둔 파일을 사이트에 함께 올린다.
     files_changed = []
     if cfg.get('files', True):
         log('■ 별표·서식 파일을 받는 중…')
