@@ -759,10 +759,26 @@ async function loadRuleHistory(rule) {
   if (!historyCache.has(seq)) {
     try {
       const r = await fetch(DATA + `history/${seq}.json`, { cache: 'no-cache' });
-      historyCache.set(seq, r.ok ? await r.json() : null);
+      historyCache.set(seq, r.ok ? regroupHistory(await r.json()) : null);
     } catch (e) { historyCache.set(seq, null); }
   }
   return historyCache.get(seq);
+}
+// 규정관리시스템은 이어진 조(예: 제43조·제43조의2~4)의 연혁을 한 묶음으로 주므로, 같은 판이 여러 조에 겹쳐 담겨 온다.
+// 판마다 자기 머리(제N조/제N조의M)로 다시 나누고, 같은 조·같은 날짜·같은 문구는 하나만 남긴다.
+function regroupHistory(hist) {
+  if (!hist || !hist.articles) return hist;
+  const by = new Map();
+  for (const a of hist.articles) for (const v of a.versions || []) {
+    const m = String(v.text || '').match(/^\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?/);
+    const key = m ? (m[2] ? `${+m[1]}-${+m[2]}` : String(+m[1])) : a.key;
+    if (!key) continue;
+    if (!by.has(key)) by.set(key, { key, versions: [], seen: new Set() });
+    const g = by.get(key), sig = v.date + '|' + histNorm(v.text);
+    if (g.seen.has(sig)) continue;
+    g.seen.add(sig); g.versions.push(v);
+  }
+  return Object.assign({}, hist, { articles: [...by.values()].map(g => ({ key: g.key, versions: g.versions })) });
 }
 // 판 문구를 항(①…)으로. 항이 없으면 조 본문 하나. 첫 줄의 "제N조 (제목)"은 뺀다.
 function histUnits(text) {
