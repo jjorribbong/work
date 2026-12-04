@@ -243,6 +243,8 @@
   .period-row input { flex: 1; min-width: 0; }
   .att.att-row { display: flex; align-items: center; gap: 10px; }
   .att-row > a:first-child { flex: 1; color: inherit; text-decoration: none; }
+  .att-form { flex: 1; margin: 0; }
+  .att-btn { width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .att-alt { flex: none; padding: 2px 8px; border: 1px solid var(--border); border-radius: 8px; text-decoration: none; }
   .attach { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
   .att { display: block; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; color: inherit; text-decoration: none; font-size: 14px; }
@@ -1812,7 +1814,8 @@ function attachmentsHtml(rule) {
     <div class="attach">${list.map((a, i) => {
       const icon = /별표/.test(a.name) ? '📊' : '📄';
       const ext = esc((a.name.match(/\.([a-z]+)$/i) || ['', ''])[1].toUpperCase());
-      if (a.down) return `<div class="att att-row"><a href="${esc(attachmentUrl(rule, a))}" target="_blank" rel="noopener">${icon} ${esc(a.label)} <span class="muted small">${ext} · 받기</span></a>${rule.url ? `<a class="muted small att-alt" href="${esc(rule.url)}" target="_blank" rel="noopener">원문</a>` : ''}</div>`;
+      // 규정관리시스템의 fileDown과 똑같이 POST로 보낸다(주소에 값을 담은 GET 링크로는 열리지 않았다). 사람이 누르는 제출 단추라 휴대폰에서도 막히지 않는다.
+      if (a.down) return `<div class="att att-row"><form class="att-form" method="post" action="${esc(attachmentUrl(rule, a))}" target="_blank"><input type="hidden" name="FILE_SEQ" value="${esc(a.down.seq)}"><input type="hidden" name="FILE_TYPE" value="${esc(a.down.type)}"><button type="submit" class="att-btn">${icon} ${esc(a.label)} <span class="muted small">${ext} · 받기</span></button></form>${rule.url ? `<a class="muted small att-alt" href="${esc(rule.url)}" target="_blank" rel="noopener">원문</a>` : ''}</div>`;
       const href = a.url || rule.url;
       return href
         ? `<a class="att" href="${esc(href)}" target="_blank" rel="noopener">${icon} ${esc(a.label)} <span class="muted small">${ext}${a.url ? ' · 받기' : ' · 원문에서 받기'}</span></a>`
@@ -1823,15 +1826,13 @@ function attachmentsHtml(rule) {
 }
 
 // 규정관리시스템의 fileDown(seq, type)은 /lmxsrv/fileDown.srv에 FILE_SEQ·FILE_TYPE을 보낸다.
-// 휴대폰(특히 홈 화면에 추가한 앱)은 스크립트로 새 창에 보내는 양식을 막을 수 있어, 같은 값을 주소에 담은 링크로 연다.
+// 받기 주소(양식의 action). 값은 양식 안의 FILE_SEQ·FILE_TYPE으로 보낸다.
 function attachmentUrl(rule, a) {
   const code = (dataset && dataset.fileDown && dataset.fileDown.code) || '';
   const path = (code.match(/action=['"]([^'"]*fileDown[^'"]*)['"]/) || [])[1] || '/lmxsrv/fileDown.srv';
   let origin = 'https://rule.cju.ac.kr';
   try { if (rule.url) origin = new URL(rule.url).origin; } catch (e) { /* 기본 주소 사용 */ }
   const u = new URL(path, origin);
-  u.searchParams.set('FILE_SEQ', a.down.seq);
-  u.searchParams.set('FILE_TYPE', a.down.type);
   return u.href;
 }
 
