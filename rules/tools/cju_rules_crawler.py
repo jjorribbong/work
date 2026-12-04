@@ -97,6 +97,23 @@ class Client:
                     return None
                 time.sleep(2 ** attempt)
 
+    def post(self, url, data, referer=None):
+        url = urljoin(self.base + '/', url)
+        wait = self.delay - (time.time() - self._last)
+        if wait > 0:
+            time.sleep(wait)
+        headers = {'Referer': referer} if referer else {}
+        for attempt in range(3):
+            try:
+                r = self.s.post(url, data=data, headers=headers, timeout=max(self.timeout, 60))
+                self._last = time.time()
+                return r
+            except requests.RequestException as e:
+                if attempt == 2:
+                    log(f'  ! 요청 실패 {url}: {e}')
+                    return None
+                time.sleep(2 ** attempt)
+
     def same_host(self, url):
         return urlparse(urljoin(self.base + '/', url)).netloc == self.host
 
@@ -948,6 +965,66 @@ def collect_rule_history(client, seq, old=None, log_sample=False):
     return {'seq': seq, 'hist': hist, 'dates': [f'{d[:4]}-{d[4:6]}-{d[6:]}' for d in dates], 'articles': arts}
 
 
+FILE_LINK_RE = re.compile(r"\(\s*['\"]?(\d+)['\"]?\s*,\s*['\"](\w+)['\"]\s*\)")
+FILE_MAX = 15 * 1024 * 1024
+
+
+def collect_files(args):
+    """별표·서식 파일을 --files-dir/<파일번호>.<확장자>로 받는다(받아 둔 파일은 건너뜀).
+    규정관리시스템은 학교 밖(LTE 등)에서 파일 받기를 끊어, 받은 파일을 규정집 사이트에 함께 올려 앱이 바로 연다."""
+    with open(args.rules_in or args.out, encoding='utf-8') as f:
+        data = json.load(f)
+    client = Client(args.base, args.delay, verify=not args.insecure)
+    os.makedirs(args.files_dir, exist_ok=True)
+    idx_path = os.path.join(args.files_dir, 'index.json')
+    try:
+        with open(idx_path, encoding='utf-8') as f:
+            index = json.load(f).get('files', {})
+    except (OSError, ValueError):
+        index = {}
+    todo = []
+    for r in data['rules']:
+        for a in r.get('attachments') or []:
+            m = FILE_LINK_RE.search(str(a.get('link') or ''))
+            if m:
+                todo.append((r, a, m.group(1), m.group(2)))
+    if args.limit:
+        todo = todo[:args.limit]
+    changed, failed, visited = [], 0, set()
+    for i, (r, a, fseq, ftype) in enumerate(todo, 1):
+        # 파일번호 폴더 안에 원래 이름으로 둔다(주소 끝이 파일 이름이라 휴대폰에서도 그 이름으로 받아진다)
+        base = re.sub(r'[\\/:*?"<>|\s]+', '_', (a.get('name') or '').strip()).strip('._') or f'{fseq}.bin'
+        fname = f'{fseq}/{base}'
+        if fseq in index and os.path.exists(os.path.join(args.files_dir, fname)):
+            continue
+        if r.get('url') and r['url'] not in visited:  # 원래 화면을 먼저 열어 접속 기록(쿠키)을 만든다
+            client.get(r['url'])
+            visited.add(r['url'])
+        res = client.post('/lmxsrv/fileDown.srv', {'FILE_SEQ': fseq, 'FILE_TYPE': ftype}, referer=r.get('url'))
+        body = res.content if res is not None and res.status_code == 200 else b''
+        ctype = (res.headers.get('Content-Type', '') if res is not None else '').lower()
+        if not body or 'text/html' in ctype or body[:200].lstrip().lower().startswith((b'<!doctype', b'<html', b'<script')):
+            failed += 1
+            log(f"  [{i}/{len(todo)}] {r['title']} {a.get('name')}: 받지 못함 ({res.status_code if res is not None else '연결 실패'}, {ctype or '-'}, {len(body)}바이트)")
+            continue
+        if len(body) > FILE_MAX:
+            log(f"  [{i}/{len(todo)}] {r['title']} {a.get('name')}: {len(body) // 1024 // 1024}MB라 올리지 않음")
+            continue
+        os.makedirs(os.path.join(args.files_dir, fseq), exist_ok=True)
+        with open(os.path.join(args.files_dir, fname), 'wb') as f:
+            f.write(body)
+        index[fseq] = {'file': fname, 'name': a.get('name') or fname, 'rule': r['title'], 'size': len(body)}
+        changed.append(fname)
+        log(f"  [{i}/{len(todo)}] {r['title']} {a.get('name')}: {max(1, len(body) // 1024)}KB")
+    with open(os.path.join(args.files_dir, '_changed.json'), 'w', encoding='utf-8') as f:
+        json.dump(changed, f)
+    with open(idx_path, 'w', encoding='utf-8') as f:
+        json.dump({'updatedAt': dt.date.today().isoformat(), 'files': index}, f, ensure_ascii=False, separators=(',', ':'))
+    log(f'별표·서식: {len(todo)}개 중 {len(changed)}개 새로 받음, {failed}개 실패 → {os.path.abspath(args.files_dir)}')
+    if todo and failed == len(todo):
+        sys.exit('별표·서식 파일을 하나도 받지 못했습니다.')
+
+
 def collect_history(args):
     """rules.json의 규정마다 조문 연혁을 받아 --history-dir/<SEQ>.json으로 저장(바뀐 규정만)."""
     want = set(s.strip() for s in (args.history_seqs or '').split(',') if s.strip())
@@ -1028,7 +1105,8 @@ def main():
     ap.add_argument('--history-dir', help='조문 연혁(과거 판 문구)을 이 폴더에 규정별로 저장 (예: rules/data/history)')
     ap.add_argument('--history-seqs', help='--history-dir와 함께: 이 SEQ만 (쉼표로 구분, 예: 23)')
     ap.add_argument('--history-full', action='store_true', help='--history-dir와 함께: 받아 둔 연혁도 다시 받기')
-    ap.add_argument('--rules-in', help='--history-dir와 함께: 규정 목록 파일 (기본: --out 파일)')
+    ap.add_argument('--rules-in', help='--history-dir·--files-dir와 함께: 규정 목록 파일 (기본: --out 파일)')
+    ap.add_argument('--files-dir', help='별표·서식 파일을 이 폴더에 받기 (--rules-in 규정 목록 기준)')
     ap.add_argument('--from-dir', help='브라우저로 저장한 규정 HTML/TXT 파일 폴더에서 추출')
     args = ap.parse_args()
 
@@ -1038,6 +1116,8 @@ def main():
         return history_probe(args)
     if args.history_probe2:
         return history_probe2(args)
+    if args.files_dir:
+        return collect_files(args)
     if args.history_dir and (args.history_seqs or args.rules_in):
         return collect_history(args)
 

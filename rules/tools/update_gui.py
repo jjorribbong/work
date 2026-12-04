@@ -28,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'cju-rules')
 CONFIG_PATH = os.path.join(CONFIG_DIR, 'config.json')
 WORK_DIR = os.path.join(CONFIG_DIR, 'data')
+FILES_DIR = os.path.join(CONFIG_DIR, 'files')  # 별표·서식 파일(받아 둔 것은 다시 받지 않음)
 HISTORY_DIR = os.path.join(CONFIG_DIR, 'history')  # 받아 둔 연혁은 계속 둬서 다음엔 바뀐 규정만 받는다
 
 DEFAULTS = {
@@ -42,6 +43,7 @@ DEFAULTS = {
     'crawler_args': [],     # 수집 프로그램에 덧붙일 옵션(예: ["--scan", "1-600"])
     'law_args': [],         # 법령 확인 프로그램에 덧붙일 옵션
     'history': True,        # 조문 연혁(과거 판 문구) 받기
+    'files': True,          # 별표·서식 파일 받기
 }
 TOOLS = ('cju_rules_crawler.py', 'law_check.py')
 MIN_RATIO = 0.8  # 수집 결과가 기존 규정 수의 80% 미만이면 업로드하지 않는다(수집 실패 방지)
@@ -332,6 +334,22 @@ def update(cfg, log, stop=None):
         except (OSError, ValueError):
             pass
 
+    # 2-2) 별표·서식 파일: 규정관리시스템이 학교 밖에서 파일 받기를 끊어서, 받아 둔 파일을 사이트에 함께 올린다.
+    files_changed = []
+    if cfg.get('files', True):
+        log('■ 별표·서식 파일을 받는 중…')
+        try:
+            run_tool([os.path.join(tool_dir, 'cju_rules_crawler.py'), '--files-dir', FILES_DIR, '--rules-in', rules_path]
+                     + list(cfg.get('crawler_args') or []), log, stop)
+            with open(os.path.join(FILES_DIR, '_changed.json'), encoding='utf-8') as f:
+                files_changed = json.load(f)
+        except StepError as e:
+            if stop.is_set():
+                raise
+            log(f'  ! 별표·서식 파일을 받지 못했습니다(나머지는 계속합니다): {e}')
+        except (OSError, ValueError):
+            pass
+
     # 3) 법령 확인
     new_laws = None
     law_event = None
@@ -377,6 +395,21 @@ def update(cfg, log, stop=None):
             gh.commit_files(part, f'조문 연혁 갱신 ({today}): 규정 {len(part) - (1 if i + 60 >= len(hist_changed) else 0)}건')
         uploaded.append(f'조문 연혁 {len(hist_changed)}건')
         log(f'  조문 연혁 {len(hist_changed)}건을 올렸습니다.')
+    if files_changed:
+        dp = cfg['data_path']
+        with open(os.path.join(FILES_DIR, 'index.json'), 'rb') as f:
+            idx = f.read()
+        for i in range(0, len(files_changed), 40):  # 한 커밋에 너무 많지 않게 나눠 올린다
+            part = {}
+            for fn in files_changed[i:i + 40]:
+                with open(os.path.join(FILES_DIR, fn), 'rb') as f:
+                    part[f'{dp}/files/{fn}'] = f.read()
+            n = len(part)
+            if i + 40 >= len(files_changed):
+                part[f'{dp}/files/index.json'] = idx
+            gh.commit_files(part, f'별표·서식 파일 갱신 ({today}): {n}개')
+        uploaded.append(f'별표·서식 {len(files_changed)}개')
+        log(f'  별표·서식 파일 {len(files_changed)}개를 올렸습니다.')
     if old_rules and same_rules(old_rules, new_rules):
         log('  규정: 바뀐 내용이 없어 올리지 않습니다.')
     else:

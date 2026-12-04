@@ -1806,6 +1806,9 @@ $('#dupBody').addEventListener('click', e => {
 
 /* ---------- 규정 보기 ---------- */
 // 별표·별지서식: 받기 주소를 알면 바로 받고, 모르면 규정관리시스템 원문 화면을 연다.
+// 학교 PC 업데이트가 받아 올린 별표·서식 파일 목록(data/files/index.json). 규정관리시스템은 학교 밖(LTE 등)에서 파일 받기를 끊는다.
+let filesIndex = null;
+fetch(DATA + 'files/index.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(d => { filesIndex = d && d.files || null; }).catch(() => {});
 function attachmentsHtml(rule) {
   const list = rule.attachments || [];
   if (!list.length) return '';
@@ -1814,14 +1817,16 @@ function attachmentsHtml(rule) {
     <div class="attach">${list.map((a, i) => {
       const icon = /별표/.test(a.name) ? '📊' : '📄';
       const ext = esc((a.name.match(/\.([a-z]+)$/i) || ['', ''])[1].toUpperCase());
-      // 규정관리시스템의 fileDown과 똑같이 POST로 보낸다(주소에 값을 담은 GET 링크로는 열리지 않았다). 사람이 누르는 제출 단추라 휴대폰에서도 막히지 않는다.
+      const own = a.down && filesIndex && filesIndex[a.down.seq];
+      if (own) return `<div class="att att-row"><a href="${esc(DATA + 'files/' + own.file.split('/').map(encodeURIComponent).join('/'))}" download="${esc(a.name)}">${icon} ${esc(a.label)} <span class="muted small">${ext} · 받기</span></a>${rule.url ? `<a class="muted small att-alt" href="${esc(rule.url)}" target="_blank" rel="noopener">원문</a>` : ''}</div>`;
+      // 규정집 사이트에 아직 없는 파일: 규정관리시스템의 fileDown과 똑같이 POST로 보낸다(주소에 값을 담은 GET 링크로는 열리지 않았다). 사람이 누르는 제출 단추라 휴대폰에서도 막히지 않는다(학교 망 안에서만 받아진다).
       if (a.down) return `<div class="att att-row"><form class="att-form" method="post" action="${esc(attachmentUrl(rule, a))}" target="_blank"><input type="hidden" name="FILE_SEQ" value="${esc(a.down.seq)}"><input type="hidden" name="FILE_TYPE" value="${esc(a.down.type)}"><button type="submit" class="att-btn">${icon} ${esc(a.label)} <span class="muted small">${ext} · 받기</span></button></form>${rule.url ? `<a class="muted small att-alt" href="${esc(rule.url)}" target="_blank" rel="noopener">원문</a>` : ''}</div>`;
       const href = a.url || rule.url;
       return href
         ? `<a class="att" href="${esc(href)}" target="_blank" rel="noopener">${icon} ${esc(a.label)} <span class="muted small">${ext}${a.url ? ' · 받기' : ' · 원문에서 받기'}</span></a>`
         : `<div class="att">${icon} ${esc(a.label)}</div>`;
     }).join('')}</div>
-    <p class="muted small" style="margin-top:8px">${direct ? '누르면 규정관리시스템에서 파일을 받습니다. 받아지지 않으면 오른쪽 <b>원문</b>을 눌러 규정관리시스템 화면의 별표서식 목록에서 받으세요.' : '누르면 규정관리시스템의 이 규정 화면이 열립니다. 아래쪽 별표서식 목록에서 파일을 받으세요.'} hwp 파일은 휴대폰에 한컴오피스 Viewer 앱이 있어야 열립니다.</p>
+    <p class="muted small" style="margin-top:8px">${list.some(a => a.down && filesIndex && filesIndex[a.down.seq]) ? '누르면 파일을 받습니다.' : direct ? '누르면 규정관리시스템에서 파일을 받습니다. 받아지지 않으면 오른쪽 <b>원문</b>을 눌러 규정관리시스템 화면의 별표서식 목록에서 받으세요.' : '누르면 규정관리시스템의 이 규정 화면이 열립니다. 아래쪽 별표서식 목록에서 파일을 받으세요.'} hwp 파일은 휴대폰에 한컴오피스 Viewer 앱이 있어야 열립니다.</p>
   </details>`;
 }
 
