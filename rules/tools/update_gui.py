@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -127,18 +128,28 @@ class GitHub:
     def commit_files(self, files, message):
         """여러 파일({저장소 경로: bytes})을 커밋 하나로 올린다."""
         br = self.cfg['branch']
-        ref = self._req('GET', f'git/ref/heads/{br}', raw_path=True)
-        if not ref:
-            raise StepError(f'{br} 브랜치를 찾지 못했습니다.')
-        head = ref['object']['sha']
-        base_tree = self._req('GET', f'git/commits/{head}', raw_path=True)['tree']['sha']
-        tree = []
+        blobs = []
         for path, content in files.items():
             blob = self._req('POST', 'git/blobs', {'content': base64.b64encode(content).decode(), 'encoding': 'base64'}, raw_path=True)
-            tree.append({'path': path, 'mode': '100644', 'type': 'blob', 'sha': blob['sha']})
-        t = self._req('POST', 'git/trees', {'base_tree': base_tree, 'tree': tree}, raw_path=True)
-        c = self._req('POST', 'git/commits', {'message': message, 'tree': t['sha'], 'parents': [head]}, raw_path=True)
-        self._req('PATCH', f'git/refs/heads/{br}', {'sha': c['sha']}, raw_path=True)
+            blobs.append({'path': path, 'mode': '100644', 'type': 'blob', 'sha': blob['sha']})
+        # 방금 만든 파일·커밋이 GitHub 안에서 아직 퍼지지 않았으면 422 "Object does not exist"가 난다.
+        # 브랜치가 그새 움직였을 때(422 fast forward)도 같다. 잠시 뒤 최신 브랜치에서 다시 만든다.
+        for attempt in range(5):
+            try:
+                ref = self._req('GET', f'git/ref/heads/{br}', raw_path=True)
+                if not ref:
+                    raise StepError(f'{br} 브랜치를 찾지 못했습니다.')
+                head = ref['object']['sha']
+                base_tree = self._req('GET', f'git/commits/{head}', raw_path=True)['tree']['sha']
+                t = self._req('POST', 'git/trees', {'base_tree': base_tree, 'tree': blobs}, raw_path=True)
+                c = self._req('POST', 'git/commits', {'message': message, 'tree': t['sha'], 'parents': [head]}, raw_path=True)
+                time.sleep(1)
+                self._req('PATCH', f'git/refs/heads/{br}', {'sha': c['sha']}, raw_path=True)
+                return
+            except StepError as e:
+                if '(422)' not in str(e) or attempt == 4:
+                    raise
+                time.sleep(3 * (attempt + 1))
 
     def raw(self, path):
         """저장소의 다른 파일(프로그램) 받기"""
