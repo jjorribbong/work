@@ -3,7 +3,7 @@
 솜씨쟁이 홈페이지 개선에 참고할 만한 도예공방·공예 스튜디오 웹사이트 레퍼런스입니다.
 아래 예약 작업(Routine)이 주기적으로 웹 검색을 수행해 이 목록을 갱신합니다.
 
-마지막 업데이트: 2026-12-01
+마지막 업데이트: 2027-01-01
 
 ## 실제 운영 중인 사이트
 
@@ -12,6 +12,7 @@
 - [모카클래스](https://mochaclass.com/) — 지역·카테고리별 도자기 클래스를 모아 보여주는 예약 플랫폼. 클래스 정보 카드 레이아웃(소요시간, 난이도, 가격 배치) 참고용.
 - [열매달](https://m.yeolmaedal.com/) — 핸드메이드 도자기 그릇·오브제를 파는 국내 브랜드 온라인스토어. 클래스 예약형이 아닌 제품(작품) 중심 브랜드 사이트라, 갤러리 섹션의 제품 사진 배치·여백 활용을 참고하기 좋음.
 - [오잉랩 포트폴리오 — 시냇물 도예공방](https://ooooinglab.co.kr/portfolio/pottery-website/) — 국내 웹 제작 스튜디오가 만든 실제 도예공방 홈페이지 사례. 공방 사진과 간결한 서비스 설명 위주의 구성이 솜씨쟁이와 시장·언어가 같아 레이아웃 디테일을 직접 비교하기 좋음.
+- [VOID — 비워내고 채우는, 도자기 공방 브랜드 웹사이트 (아임웹 포트폴리오)](https://imweb.me/expert/portfolio-detail/p20260327bee519789bcb8) — 국내 제작사가 만든 도자기 공방 브랜드 사이트. 메뉴를 SHOP(작품 판매)·CLASS(물레/핸드빌딩/핸드페인팅 구분)·RESERVATION(캘린더 예약)으로 나눈 구조가, 솜씨쟁이의 체험프로그램을 유형별로 더 세분화할 때 참고할 만함.
 
 ## 디자인 아카이브 / 큐레이션
 
@@ -25,6 +26,8 @@
 - [Dribbble - Pottery Website 태그](https://dribbble.com/tags/pottery-website) — 도자기/공예 테마 웹 UI 시안 모음. 색감·타이포 트렌드 파악용.
 - [Pinterest - Ceramic website design ideas](https://www.pinterest.com/sahandbabali/ceramic-website-design/) — 세라믹 브랜드 웹사이트 무드보드 모음.
 - [Land-book](https://land-book.com/) — 업종·스타일·타이포그래피·색상 등으로 실제 운영 중인 웹사이트를 필터링해 볼 수 있는 큐레이션 갤러리. "소규모 비즈니스"·"미니멀" 스타일로 필터링해두고 주기적으로 훑어보면 새 레퍼런스를 꾸준히 발견하기 좋음.
+- [Format: How Pottery Inspired Our Latest Website Template Design (Kiln 테마 제작기)](https://www.format.com/magazine/features/design/process-behind-kiln-website-theme-design) — Format이 도예를 모티프로 만든 포트폴리오 템플릿 "Kiln"의 디자인 과정 기사. 흙의 질감·수공예 느낌을 레이아웃에 녹여낸 구체적인 디자인 결정(여백, 타이포, 그리드) 설명이 유용.
+- [Awwwards — Con Creta Ceramics](https://www.awwwards.com/sites/con-creta-ceramics) — 미니멀·클린·스토리텔링 태그로 수상한 도자기 브랜드 사이트. 기존 목록의 일반 "Best Minimal Websites" 큐레이션보다 업종이 정확히 일치하는 구체적 수상작이라 레이아웃을 바로 비교하기 좋음.
 
 ## 참고 메모
 
