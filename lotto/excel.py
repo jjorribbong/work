@@ -189,6 +189,21 @@ def summarize(hit):
 # 앞으로의 추첨으로만 확인하는 가설 (2027-01-02에 고정, 결과를 보고 바꾸지 말 것)
 TRACK = dict(a=22, lag=3, b=25, start=1257, n=80, need=17)
 
+def weekly(d):
+    """최근 당첨번호 6개 각각과 합계에 대해 다음 회차 최다/최소/평균 근접 번호. 동률은 모두 포함."""
+    M = onehot(d); nums = d[-1][2]; C = (M[:-1].T @ M[1:]).astype(int); n = M[:-1].sum(0).astype(int); out = []
+    for name, c, k, top in [(f"{a}번", C[a-1], n[a-1], 3) for a in nums] + [("6개 합계", sum(C[a-1] for a in nums), sum(n[a-1] for a in nums), 6)]:
+        avg = k * 6 / 45; gap = np.abs(c - avg); o = np.sort(c)
+        pick = lambda mask, key: [(int(i) + 1, int(c[i])) for i in sorted(np.flatnonzero(mask), key=key)]
+        near = gap <= (np.sort(gap)[top - 1] if name == "6개 합계" else gap.min()) + 1e-9
+        out.append((name, int(k), float(avg), pick(c >= o[-top], lambda i: (-c[i], i)), pick(c <= o[top - 1], lambda i: (c[i], i)), pick(near, lambda i: (gap[i], i))))
+    return out
+
+
+def show(v):
+    return ", ".join(f"{a}({b}회)" for a, b in v)
+
+
 # '35회뒤' 전략도 같은 방식으로 추적 (2027-01-02에 고정)
 TRACK35 = dict(lag=35, start=1257, n=300, need=263)
 
@@ -229,7 +244,7 @@ def build(d):
     order = np.argsort(sum((lags[i::4] for i in range(4)), []))
     lo, ls, lb = (np.concatenate([p[i] for p in parts], axis=ax)[(slice(None),) * ax + (order,)] for i, ax in ((0, 0), (1, 1), (2, 0)))
     last = d[-1]; wb = Workbook()
-    S = wb.active; S.title = "요약"; R = wb.create_sheet("당첨번호"); X = wb.create_sheet("전이표"); G = wb.create_sheet("뒤회차조회"); X2 = wb.create_sheet("2회뒤"); X3 = wb.create_sheet("3회뒤"); LS = wb.create_sheet("간격별분석"); P = wb.create_sheet("두번호조회"); PT = wb.create_sheet("두번호집계"); A = wb.create_sheet("분석"); K = wb.create_sheet("추적")
+    S = wb.active; S.title = "요약"; W = wb.create_sheet("이번주참고"); R = wb.create_sheet("당첨번호"); X = wb.create_sheet("전이표"); G = wb.create_sheet("뒤회차조회"); X2 = wb.create_sheet("2회뒤"); X3 = wb.create_sheet("3회뒤"); LS = wb.create_sheet("간격별분석"); P = wb.create_sheet("두번호조회"); PT = wb.create_sheet("두번호집계"); A = wb.create_sheet("분석"); K = wb.create_sheet("추적")
 
     for c, h in enumerate(["회차", "추첨일", *[f"번호{i}" for i in range(1, 7)], "보너스"], 1): put(R, 1, c, h, head=True)
     for r, x in enumerate(d, 2):
@@ -303,6 +318,28 @@ def build(d):
             for c, v in enumerate(t, 1): put(A, r, c, float(v) if isinstance(v, np.floating) else v, {3: "0.000", 4: "+0.00;-0.00", 5: "0.000", 6: "0.000"}.get(c), left=c == 1)
         r0 += 4 + len(bt)
     put(A, 3, 1, "읽는 법: p값이 0.05보다 크면 우연과 구별되지 않습니다. z값은 +3.1을 넘어야(전략 22개 동시 시험 기준) 무작위보다 낫다고 볼 수 있고, 음수는 무작위보다 못 맞혔다는 뜻입니다.", left=True, box=False, color="C00000")
+
+    # 이번 주 참고
+    put(W, 1, 1, f"{last[0]}회 당첨번호가 나온 다음 회차에는 무엇이 나왔나 ({last[0]+1}회 참고용)", bold=True, left=True, box=False, size=14)
+    put(W, 2, 1, f"{START}회 이후 집계. 개별 번호는 상위·하위 3위, 합계는 6위까지이며 동률은 모두 표시합니다. 과거 기록일 뿐 당첨 확률을 높인다는 근거는 없습니다.", left=True, box=False, color="C00000")
+    for c, h in enumerate(["당첨번호", "집계 회차 수", "평균 횟수", "가장 많이 나온 번호", "가장 적게 나온 번호", "평균에 가까운 번호"], 1): put(W, 4, c, h, head=True)
+    wk = weekly(d)
+    for r, (nm, k, avg, hi, low, near) in enumerate(wk, 5):
+        for c, v in enumerate([nm, k, avg, show(hi), show(low), show(near)], 1):
+            x = put(W, r, c, v, "0.0" if c == 3 else None, bold=c == 1 or r == 11, left=c > 3)
+            x.alignment = Alignment(wrap_text=True, vertical="center", horizontal="left" if c > 3 else "center")
+            if r == 11: x.fill = SUB
+        W.row_dimensions[r].height = 15 * max(1, -(-max(len(show(v)) for v in (hi, low, near)) // 40)) + 6
+    put(W, 13, 1, "번호별 횟수 (각 번호 탭과 연결)", bold=True, left=True, box=False)
+    for c, h in enumerate(["나온 번호", *[f"{a}번 다음" for a in last[2]], "6개 합계", "합계 평균과 차이"], 1): put(W, 14, c, h, head=True)
+    for k in range(1, 46):
+        r = 14 + k; put(W, r, 1, k, bold=True)
+        for c, a in enumerate(last[2], 2): put(W, r, c, f"='{a}'!$T${k+4}")
+        put(W, r, 8, f"=SUM(B{r}:G{r})", bold=True); put(W, r, 9, f"=H{r}-SUM($H$15:$H$59)/45", "+0.0;-0.0;0.0")
+    W.conditional_formatting.add("H15:H59", ColorScaleRule(start_type="min", start_color="5B9BD5", mid_type="percentile", mid_value=50, mid_color="FFFFFF", end_type="max", end_color="F4B183"))
+    widths(W, {"A": 12, "B": 13, "C": 12, "D": 44, "E": 44, "F": 44, "G": 12, "H": 12, "I": 18})
+    print(f"  [이번주참고] {last[0]}회 {last[2]} 기준")
+    for nm, k, avg, hi, low, near in wk: print(f"   {nm} | {k}회 | 평균 {avg:.1f} | 많이: {show(hi)} | 적게: {show(low)} | 평균근접: {show(near)}")
 
     # 가설 추적
     a, g, b, s0, n0, need = (TRACK[k] for k in ("a", "lag", "b", "start", "n", "need")); by = {x[0]: x for x in d}
