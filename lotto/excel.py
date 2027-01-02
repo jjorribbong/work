@@ -189,6 +189,19 @@ def summarize(hit):
 # 앞으로의 추첨으로만 확인하는 가설 (2027-01-02에 고정, 결과를 보고 바꾸지 말 것)
 TRACK = dict(a=22, lag=3, b=25, start=1257, n=80, need=17)
 
+# '35회뒤' 전략도 같은 방식으로 추적 (2027-01-02에 고정)
+TRACK35 = dict(lag=35, start=1257, n=300, need=263)
+
+
+def pick35(d, rnd):
+    """rnd회차용 번호: 35회 전 당첨번호들의 35회 뒤에 평소보다 덜 나온 6개. rnd 이전 회차만 사용."""
+    M = onehot([x for x in d if START <= x[0] < rnd]); g = TRACK35["lag"]; t = len(M)
+    assert t == rnd - START, "회차 누락"
+    f = M[t-g] == 1; n = M[:t-g].sum(0)[f][:, None]; p = M.mean(0)
+    z = ((M[:t-g].T @ M[g:])[f] - n * p) / np.sqrt(n * p * (1 - p))
+    return tuple(sorted(int(i) + 1 for i in np.argsort(z.sum(0), kind="stable")[:6]))
+
+
 F = "Arial"
 HEAD = PatternFill("solid", fgColor="1F3864"); SUB = PatternFill("solid", fgColor="D9E2F3"); HOT = PatternFill("solid", bgColor="FFD966")
 thin = Side(style="thin", color="D9D9D9"); BOX = Border(left=thin, right=thin, top=thin, bottom=thin); MID = Alignment(horizontal="center", vertical="center")
@@ -307,7 +320,24 @@ def build(d):
         for c, v in enumerate([x[0], x[1], x[0] + g, "추첨전" if not y else "적중" if b in y[2] else "미적중", ", ".join(map(str, y[2])) if y else ""], 1):
             put(K, r, c, v, "yyyy-mm-dd" if c == 2 else None)
     if not ev: put(K, 12, 1, f"아직 없음 ({last[0]}회 기준)", color="7F7F7F")
-    widths(K, {"A": 22, "B": 30, "C": 22, "D": 12, "E": 26})
+    # 35회뒤 전략 추적 (G열부터)
+    g, s0, n0, need = (TRACK35[k] for k in ("lag", "start", "n", "need")); q0 = 12; rr = list(range(s0, last[0] + 2)); q1 = q0 + len(rr) - 1
+    put(K, 1, 7, "[35회뒤] 매주 1게임 추적", bold=True, left=True, box=False, size=14)
+    put(K, 2, 7, f"{g}회 전 당첨번호가 나온 {g}회 뒤에 평소보다 덜 나온 번호 6개. 그 회차 전까지의 자료만 사용합니다.", left=True, box=False, color="7F7F7F")
+    put(K, 3, 7, f"판정 기준(2027-01-02 고정): {n0}회 동안 맞힌 개수 합계가 {need}개 이상이면 우연이 아닐 가능성을 인정하고, 미만이면 폐기합니다. 그 전에는 판정하지 않습니다.", left=True, box=False, color="C00000")
+    for r, (h, v, f) in enumerate([("결과가 나온 회차 수", f"=COUNT(L{q0}:L{q1})", "0"), ("맞힌 개수 합계", f"=SUM(L{q0}:L{q1})", "0"), ("평균 적중", "=IF(I5=0,0,I6/I5)", "0.000"),
+                                   ("무작위 기대 합계", "=I5*0.8", "0.0"), ("판정", f'=IF(I5<{n0},"진행 중 ("&I5&"/{n0}회)","{n0}회 도달: 첫 {n0}회로 판정")', None)], 5):
+        put(K, r, 7, h, bold=True, left=True); K.merge_cells(start_row=r, end_row=r, start_column=7, end_column=8); put(K, r, 9, v, f)
+    for c, h in enumerate(["태그", "회차", "추첨일", "고른 번호", "당첨번호", "맞힌 개수", "결과"], 7): put(K, 11, c, h, head=True)
+    for r, n in enumerate(rr, q0):
+        pk = pick35(d, n); y = by.get(n); m = len(set(pk) & set(y[2])) if y else None
+        rank = "추첨전" if not y else {6: "1등", 5: "2등" if y[3] in pk else "3등", 4: "4등", 3: "5등"}.get(m, "낙첨")
+        for c, v in enumerate(["35회뒤", n, y[1] if y else "", ", ".join(map(str, pk)), ", ".join(map(str, y[2])) if y else "", m, rank], 7):
+            put(K, r, c, v, "yyyy-mm-dd" if c == 9 else None)
+    for a1 in ("A2:E2", "A3:E3", "G2:M2", "G3:M3"):
+        K.merge_cells(a1); K[a1[:2]].alignment = Alignment(wrap_text=True, vertical="center")
+    K.row_dimensions[2].height = 30; K.row_dimensions[3].height = 45; K.freeze_panes = "A12"
+    widths(K, {"A": 22, "B": 22, "C": 22, "D": 12, "E": 26, "F": 3, "G": 10, "H": 12, "I": 20, "J": 24, "K": 24, "L": 12, "M": 10})
 
     # 2회 뒤, 3회 뒤 집계표 (계산값)
     M = onehot(d)

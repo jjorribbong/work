@@ -12,6 +12,7 @@
 import json, secrets, sys, urllib.request
 from math import comb
 import numpy as np
+import excel  # '35회뒤' 게임용
 
 URL = "https://smok95.github.io/lotto/results/all.json"
 TOTAL = comb(45, 6)
@@ -22,6 +23,9 @@ def load():
     with urllib.request.urlopen(URL, timeout=60) as r:
         d = sorted(json.load(r), key=lambda x: x["draw_no"])
     assert [x["draw_no"] for x in d] == list(range(1, len(d) + 1)), "회차 누락"
+    for n, day, nums, bonus in excel.load():  # 미러가 늦으면 공식 결과로 보충
+        if n > d[-1]["draw_no"]:
+            d.append(dict(draw_no=n, date=str(day), numbers=nums, bonus_no=bonus))
     for x in d:
         assert len(set(x["numbers"])) == 6 and all(1 <= n <= 45 for n in x["numbers"])
     return d
@@ -62,8 +66,13 @@ def fit(games, y, lam=5.0):
     return lambda g: (features(g) - mx) @ b + my, b
 
 
-def generate(d, n=15, pool=20000):
-    """덜 인기 있는 하위 35% 후보에서 쌍별 공통번호 <=1, 번호당 1~3회로 n게임."""
+def game35(d):
+    return excel.pick35([(x["draw_no"], None, x["numbers"], x["bonus_no"]) for x in d], d[-1]["draw_no"] + 1)
+
+
+def generate(d, n=15, pool=20000, fixed=None):
+    """덜 인기 있는 하위 35% 후보에서 쌍별 공통번호 <=1, 번호당 1~3회로 n게임. fixed가 있으면 그 게임을 포함해 n게임."""
+    F = onehot([fixed])[0] if fixed else np.zeros(45)
     rng = np.random.default_rng(secrets.randbits(128))
     rows = popularity_data(d)
     pred, _ = fit([r[0] for r in rows], np.array([r[1] for r in rows]))
@@ -74,15 +83,15 @@ def generate(d, n=15, pool=20000):
         keep = np.flatnonzero(s <= np.quantile(s, .35))
         M = onehot(c[keep])
         for _ in range(30):
-            ok, used, out = np.ones(len(keep), bool), np.zeros(45), []
-            while len(out) < n and ok.any():
+            ok, used, out = M @ F <= 1, F.copy(), []
+            while len(out) < n - bool(fixed) and ok.any():
                 idx = np.flatnonzero(ok)
                 # 아직 덜 쓴 번호가 많은 후보 우선(동점은 난수)
                 i = idx[np.argmin(M[idx] @ used ** 2 + rng.random(len(idx)))]
                 out.append(i); used += M[i]
                 ok &= (M @ M[i] <= 1) & (M @ (used >= 3) == 0)
             games = [tuple(int(v) for v in c[keep[i]]) for i in out]
-            if len(out) == n and used.min() >= 1 and not past & set(games):
+            if len(out) == n - bool(fixed) and used.min() >= 1 and not past & set(games):
                 return games, s[keep[out]], s.mean()
     raise RuntimeError("조건을 만족하는 조합을 찾지 못했습니다")
 
@@ -153,8 +162,9 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["analyze"]:
         analyze(d)
     else:
-        games, s, avg = generate(d)
+        games, s, avg = generate(d, fixed=game35(d))
+        games.append(game35(d))
         print(f"\n제{L['draw_no']+1}회 15게임")
         for i, g in enumerate(games):
-            print(f"{i//5+1}장-{'ABCDE'[i%5]}  " + "  ".join(f"{v:2d}" for v in g))
+            print(f"{i//5+1}장-{'ABCDE'[i%5]}  " + "  ".join(f"{v:2d}" for v in g) + ("   [35회뒤]" if i == 14 else ""))
         print(f"\n하나라도 당첨될 확률 {any_prize(games):.1%} / 예상 인기도 평균 대비 {np.exp(s.mean()-avg)-1:+.1%}")
