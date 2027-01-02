@@ -91,6 +91,53 @@ def research_combo(d, warm=200):
     return [], summarize(hit)
 
 
+LAGS = range(4, 101)  # 4회 뒤 ~ 100회 뒤
+STRATS = ["최다", "최소", "쏠림 상위", "쏠림 하위", "최근 200회"]
+
+
+def scan_lags(d, lags, sims=1000, warm=200):
+    """간격별 검정 통계(섞은 자료 포함)와 백테스트 평균 적중. 난수 시드가 같아 어느 묶음에서든 섞은 순서가 같다."""
+    M = onehot(d); T = len(M); h = T // 2; out = []
+
+    def st(M, g):
+        def lift(A):
+            n = A[:-g].sum(0)[:, None]; p = A[g:].mean(0); c = A[:-g].T @ A[g:]
+            return (c - n * p) / np.sqrt(np.maximum(n, 1) * p * (1 - p)), c
+        z, c = lift(M); u, v = lift(M[:h])[0].ravel(), lift(M[h:])[0].ravel(); u = u - u.mean(); v = v - v.mean()
+        return (z ** 2).sum(), z.max(), (u @ v) / np.sqrt((u @ u) * (v @ v)), np.trace(c) / (T - g)
+    obs = np.array([st(M, g) for g in lags]); rng = np.random.default_rng(0); sim = np.empty((sims, len(lags), 4))
+    for k in range(sims):
+        W = M[rng.permutation(T)]; sim[k] = [st(W, g) for g in lags]
+    for g in lags:
+        rng = np.random.default_rng(g); tr = np.zeros((45, 45)); rec = np.zeros((45, 45)); tot = np.zeros(5)
+        cum = np.vstack([np.zeros(45), np.cumsum(M, 0)])
+        for t in range(g, T):
+            f = np.flatnonzero(M[t-g])
+            if t >= warm:
+                n = np.maximum(cum[t-g][f], 1)[:, None]; p = cum[t] / t; c = tr[f]
+                rate = (c / n).sum(0); z = ((c - n * p) / np.sqrt(n * p * (1 - p))).sum(0); tie = rng.random(45) * 1e-9
+                S = np.array([rate, -rate, z, -z, rec[f].sum(0)]) + tie
+                tot += M[t][np.argsort(-S, axis=1)[:, :6]].sum(1)
+            tr[f] += M[t]; rec[f] += M[t]
+            if t - 200 >= g: rec[np.flatnonzero(M[t-200-g])] -= M[t-200]
+        out.append(tot / (T - warm))
+    return obs, sim, np.array(out)
+
+
+def lag_combo(d, top=100, warm=200):
+    """1~100회 전 당첨번호의 쏠림을 모두 합산한 백테스트."""
+    M = onehot(d); T = len(M); rng = np.random.default_rng(0); tr = np.zeros((top, 45, 45)); cum = np.vstack([np.zeros(45), np.cumsum(M, 0)])
+    hit = {"1~100회 쏠림 합산 상위": [], "1~100회 쏠림 합산 하위": []}
+    for t in range(1, T):
+        g = np.arange(1, min(t, top) + 1); src = M[t-g]
+        if t >= warm:
+            p = cum[t] / t; n = np.maximum(cum[t-g], 1)[:, :, None]
+            z = np.einsum("gi,gik->k", src, (tr[g-1] - n * p) / np.sqrt(n * p * (1 - p)))
+            for v, sc in zip(hit.values(), (z, -z)): v.append(M[t, np.argsort(-(sc + rng.random(45) * 1e-9))[:6]].sum())
+        tr[g-1] += src[:, :, None] * M[t]
+    return summarize(hit)
+
+
 PAIRS = [(a, b) for a in range(1, 46) for b in range(a + 1, 46)]
 
 
@@ -165,8 +212,11 @@ def widths(ws, spec):
 def build(d):
     with ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex:
         res = [f.result() for f in [ex.submit(research, d, 1), ex.submit(research_pairs, d), ex.submit(research, d, 2), ex.submit(research, d, 3), ex.submit(research_combo, d)]]
+        lags = list(LAGS); parts = [f.result() for f in [ex.submit(scan_lags, d, lags[i::4]) for i in range(4)]]; combo = ex.submit(lag_combo, d).result()
+    order = np.argsort(sum((lags[i::4] for i in range(4)), []))
+    lo, ls, lb = (np.concatenate([p[i] for p in parts], axis=ax)[(slice(None),) * ax + (order,)] for i, ax in ((0, 0), (1, 1), (2, 0)))
     last = d[-1]; wb = Workbook()
-    S = wb.active; S.title = "요약"; R = wb.create_sheet("당첨번호"); X = wb.create_sheet("전이표"); G = wb.create_sheet("뒤회차조회"); X2 = wb.create_sheet("2회뒤"); X3 = wb.create_sheet("3회뒤"); P = wb.create_sheet("두번호조회"); PT = wb.create_sheet("두번호집계"); A = wb.create_sheet("분석"); K = wb.create_sheet("추적")
+    S = wb.active; S.title = "요약"; R = wb.create_sheet("당첨번호"); X = wb.create_sheet("전이표"); G = wb.create_sheet("뒤회차조회"); X2 = wb.create_sheet("2회뒤"); X3 = wb.create_sheet("3회뒤"); LS = wb.create_sheet("간격별분석"); P = wb.create_sheet("두번호조회"); PT = wb.create_sheet("두번호집계"); A = wb.create_sheet("분석"); K = wb.create_sheet("추적")
 
     for c, h in enumerate(["회차", "추첨일", *[f"번호{i}" for i in range(1, 7)], "보너스"], 1): put(R, 1, c, h, head=True)
     for r, x in enumerate(d, 2):
@@ -271,13 +321,40 @@ def build(d):
         ws.conditional_formatting.add("B3:AT47", ColorScaleRule(start_type="min", start_color="5B9BD5", mid_type="percentile", mid_value=50, mid_color="FFFFFF", end_type="max", end_color="F4B183"))
         ws.freeze_panes = "B3"
 
+    # 4~100회 뒤 전체 검정
+    nb = len(d) - 200; lz = (lb - .8) / (np.sqrt(6 * 6/45 * 39/45 * 39/44) / nb ** .5)
+    lp = ((ls >= lo).sum(0) + 1) / (len(ls) + 1); sd = ls.std(0); so, ss = (lo - ls.mean(0)) / sd, (ls - ls.mean(0)) / sd
+    fam = [((ss[:, :, i].max(1) >= so[:, i].max()).sum() + 1) / (len(ls) + 1) for i in range(4)]
+    put(LS, 1, 1, f"몇 회 뒤든 규칙이 있는가: {lags[0]}~{lags[-1]}회 뒤 전체 검정", bold=True, left=True, box=False, size=14)
+    put(LS, 2, 1, "excel.py 계산값. 특정 번호의 목록은 '뒤회차조회' 탭에서 간격을 입력해 볼 수 있습니다.", left=True, box=False, color="7F7F7F")
+    for c, h in enumerate(["검정", "가장 튄 간격", "그 간격의 p값", "p<0.05인 간격 수", "우연히 나올 수", "전체 보정 p값"], 1): put(LS, 4, c, h, head=True)
+    kinds = ["전체 쏠림 정도", "가장 강한 한 칸", "전반기·후반기 반복", "같은 번호 재출현"]
+    for i, k in enumerate(kinds):
+        for c, (v, f) in enumerate([(k, None), (f"{lags[int(so[:, i].argmax())]}회 뒤", None), (float(lp[so[:, i].argmax(), i]), "0.000"), (int((lp[:, i] < .05).sum()), None), (len(lags) * .05, "0.0"), (float(fam[i]), "0.000")], 1): put(LS, 5 + i, c, v, f, left=c == 1)
+    put(LS, 9, 1, "전체 보정 p값: 97개 간격 중 가장 튄 것도 우연으로 나올 만한지 봅니다. 0.05보다 크면 우연과 구별되지 않습니다.", left=True, box=False, color="C00000")
+    gi, si = np.unravel_index(lz.argmax(), lz.shape)
+    put(LS, 11, 1, f"백테스트 {lz.size}개 중 최고: {lags[gi]}회 뒤 '{STRATS[si]}' 평균 {lb[gi, si]:.3f}개 (z={lz[gi, si]:+.2f}). 무작위보다 낫다고 보려면 z가 +3.9를 넘어야 합니다.", left=True, box=False, color="C00000")
+    for i, t in enumerate(combo): put(LS, 12 + i, 1, f"{t[0]} 6개: 평균 {t[2]:.3f}개 (z={t[3]:+.2f})", left=True, box=False)
+    put(LS, 14, 1, "후속 확인(2027-01-02, 1256회 기준 고정 기록): '35회 뒤 쏠림 하위' z=+4.03. 섞은 자료 92개 중 2개에서도 이만한 최고치가 나옴(약 3%). 1~261회에 적용하면 평균 0.819개로 확인되지 않음.", left=True, box=False, color="7F7F7F")
+    for c, h in enumerate(["간격", *[f"{k} p값" for k in kinds], *[f"{k} 6개" for k in STRATS]], 1): put(LS, 15, c, h, head=True)
+    for i, g in enumerate(lags):
+        put(LS, 16 + i, 1, f"{g}회 뒤", bold=True)
+        for c in range(4): put(LS, 16 + i, 2 + c, float(lp[i, c]), "0.000")
+        for c in range(5): put(LS, 16 + i, 6 + c, float(lb[i, c]), "0.000")
+    e = 15 + len(lags)
+    LS.conditional_formatting.add(f"B16:E{e}", FormulaRule(formula=["B16<0.05"], fill=HOT))
+    LS.conditional_formatting.add(f"F16:J{e}", ColorScaleRule(start_type="num", start_value=.68, start_color="5B9BD5", mid_type="num", mid_value=.8, mid_color="FFFFFF", end_type="num", end_value=.92, end_color="F4B183"))
+    LS.freeze_panes = "B16"; widths(LS, {L(c): 19 for c in range(1, 11)})
+    print("  간격검정", [(k, lags[int(so[:, i].argmax())], round(float(lp[so[:, i].argmax(), i]), 3), int((lp[:, i] < .05).sum()), round(float(fam[i]), 3)) for i, k in enumerate(kinds)])
+    print("  백테스트 상위", [(lags[i // 5], STRATS[i % 5], round(float(lb.ravel()[i]), 3), round(float(lz.ravel()[i]), 2)) for i in np.argsort(-lz.ravel())[:4]], "평균", round(float(lb.mean()), 4), "z>1.96:", int((lz > 1.96).sum()), "z<-1.96:", int((lz < -1.96).sum()), "/", lz.size)
+
     # 뒤회차 조회: 번호와 간격 입력 -> 수식
     N = len(d) + 1; rows = int(M.sum(0).max()) + 30
     put(G, 1, 1, "번호가 나온 뒤 N회차 당첨번호 조회", bold=True, left=True, box=False, size=14)
-    put(G, 2, 1, "노란 칸에 번호(1~45)와 몇 회 뒤를 볼지(1~10)를 입력하세요.", left=True, box=False, color="7F7F7F")
+    put(G, 2, 1, "노란 칸에 번호(1~45)와 몇 회 뒤를 볼지(1~100)를 입력하세요.", left=True, box=False, color="7F7F7F")
     for c, v in ((1, "번호"), (3, "몇 회 뒤")): put(G, 3, c, v, bold=True)
     for c, v in ((2, last[2][0]), (4, 2)): put(G, 3, c, v, bold=True, color="0000FF", size=12).fill = PatternFill("solid", fgColor="FFFF00")
-    for cell, hi in (("B3", "45"), ("D3", "10")):
+    for cell, hi in (("B3", "45"), ("D3", "100")):
         v = DataValidation(type="whole", operator="between", formula1="1", formula2=hi, showErrorMessage=True, error=f"1~{hi} 사이의 숫자를 입력하세요"); G.add_data_validation(v); v.add(cell)
     put(G, 3, 6, "번호가 나온 횟수", bold=True, left=True, box=False); put(G, 3, 9, f"=MAX('당첨번호'!$K$1:$K${N})", bold=True)
     put(R, 1, 11, "뒤회차 순번", head=True); R.column_dimensions["K"].width = 12
