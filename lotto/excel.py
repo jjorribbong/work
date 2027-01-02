@@ -7,7 +7,10 @@
 필요: numpy, openpyxl, LibreOffice(수식 계산값 저장용, 별도 recalc)
 """
 import json, os, urllib.request
+from concurrent.futures import ProcessPoolExecutor
 from datetime import date
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")  # 프로세스 병렬과 겹쳐 느려지는 것 방지
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np
 from openpyxl import Workbook
 from openpyxl.formatting.rule import ColorScaleRule, FormulaRule
@@ -37,37 +40,55 @@ def onehot(d):
     return M
 
 
-def research(d, sims=1000, warm=200):
+def research(d, lag=1, sims=1000, warm=200):
     """전이표에 쓸모 있는 신호가 있는지: 회차 순서를 섞은 자료와 비교 + 과거시점 백테스트."""
     M = onehot(d); T = len(M); rng = np.random.default_rng(0); h = T // 2
 
-    def lift(M):  # 1이 나온 다음 회차에 각 번호가 평소보다 얼마나 더 나왔나 (z)
-        n = M[:-1].sum(0)[:, None]; p = M[1:].mean(0)
-        return (M[:-1].T @ M[1:] - n * p) / np.sqrt(n * p * (1 - p))
+    def lift(M):  # 어떤 번호가 나오고 lag회 뒤에 각 번호가 평소보다 얼마나 더 나왔나 (z)
+        n = M[:-lag].sum(0)[:, None]; p = M[lag:].mean(0)
+        return (M[:-lag].T @ M[lag:] - n * p) / np.sqrt(n * p * (1 - p))
 
     def st(M):
         z = lift(M)
-        return [(z ** 2).sum(), z.max(), np.corrcoef(lift(M[:h]).ravel(), lift(M[h:]).ravel())[0, 1]]
+        return [(z ** 2).sum(), z.max(), np.corrcoef(lift(M[:h]).ravel(), lift(M[h:]).ravel())[0, 1], (M[:-lag] * M[lag:]).sum(1).mean()]
     obs = st(M); sim = np.array([st(M[rng.permutation(T)]) for _ in range(sims)])
     tests = []
     for i, (nm, why) in enumerate([
             ("전이표 전체의 쏠림 정도", "2,025칸이 전체적으로 무작위보다 들쭉날쭉한가"),
-            ("가장 강한 '다음 번호' 쏠림(z)", "가장 눈에 띄는 한 칸이 우연으로 나올 수준인가"),
-            ("전반기·후반기 쏠림의 상관", "과거의 쏠림이 이후에도 반복되는가 (0이면 반복 안 됨)")]):
+            ("가장 강한 한 칸의 쏠림(z)", "가장 눈에 띄는 한 칸이 우연으로 나올 수준인가"),
+            ("전반기·후반기 쏠림의 상관", "과거의 쏠림이 이후에도 반복되는가 (0이면 반복 안 됨)"),
+            ("같은 번호가 다시 나온 개수", "나왔던 번호가 평소(0.8개)보다 더 자주 다시 나오는가")]):
         tests.append((nm, obs[i], sim[:, i].mean(), ((sim[:, i] >= obs[i]).sum() + 1) / (sims + 1), why))
 
-    names = ["다음회차 최다 번호 6개", "다음회차 최소 번호 6개", "평소 대비 쏠림(z) 상위 6개", "평소 대비 쏠림(z) 하위 6개", "최근 200회 전이만 사용"]
+    w = "다음회차" if lag == 1 else f"{lag}회 뒤"
+    names = [f"{w} 최다 번호 6개", f"{w} 최소 번호 6개", "평소 대비 쏠림(z) 상위 6개", "평소 대비 쏠림(z) 하위 6개", "최근 200회 전이만 사용"]
     hit = {k: [] for k in names}; tr = np.zeros((45, 45)); rec = np.zeros((45, 45))
-    for t in range(1, T):  # t회차 예측에는 t-1회차까지만 사용
+    for t in range(lag, T):  # t회차 예측에는 t-1회차까지만 사용
         if t >= warm:
-            f = M[t-1] == 1; n = M[:t-1].sum(0)[:, None]; p = M[:t].mean(0)
+            f = M[t-lag] == 1; n = M[:t-lag].sum(0)[:, None]; p = M[:t].mean(0)
             rate = (tr[f] / n[f]).sum(0)
             z = ((tr - n * p) / np.sqrt(n * p * (1 - p)))[f].sum(0)
             for k, s in zip(names, [rate, -rate, z, -z, rec[f].sum(0)]):
                 hit[k].append(M[t, np.argsort(-(s + rng.random(45) * 1e-9))[:6]].sum())
-        o = np.outer(M[t-1], M[t]); tr += o; rec += o
-        if t > 200: rec -= np.outer(M[t-201], M[t-200])
+        o = np.outer(M[t-lag], M[t]); tr += o; rec += o
+        if t - 200 >= lag: rec -= np.outer(M[t-200-lag], M[t-200])
     return tests, summarize(hit)
+
+
+def research_combo(d, warm=200):
+    """1~3회 전 당첨번호의 쏠림을 모두 합산한 백테스트."""
+    M = onehot(d); T = len(M); rng = np.random.default_rng(0); tr = np.zeros((4, 45, 45))
+    hit = {"1~3회 쏠림(z) 합산 상위 6개": [], "1~3회 쏠림(z) 합산 하위 6개": []}
+    for t in range(3, T):
+        if t >= warm:
+            p = M[:t].mean(0); z = 0
+            for g in (1, 2, 3):
+                n = M[3-g:t-g].sum(0)[:, None]
+                z = z + ((tr[g] - n * p) / np.sqrt(n * p * (1 - p)))[M[t-g] == 1].sum(0)
+            for v, sc in zip(hit.values(), (z, -z)):
+                v.append(M[t, np.argsort(-(sc + rng.random(45) * 1e-9))[:6]].sum())
+        for g in (1, 2, 3): tr[g] += np.outer(M[t-g], M[t])
+    return [], summarize(hit)
 
 
 PAIRS = [(a, b) for a in range(1, 46) for b in range(a + 1, 46)]
@@ -139,8 +160,10 @@ def widths(ws, spec):
 
 
 def build(d):
-    (tests, bt), (pt, pb) = research(d), research_pairs(d); last = d[-1]; wb = Workbook()
-    S = wb.active; S.title = "요약"; R = wb.create_sheet("당첨번호"); X = wb.create_sheet("전이표"); P = wb.create_sheet("두번호조회"); PT = wb.create_sheet("두번호집계"); A = wb.create_sheet("분석")
+    with ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex:
+        res = [f.result() for f in [ex.submit(research, d, 1), ex.submit(research_pairs, d), ex.submit(research, d, 2), ex.submit(research, d, 3), ex.submit(research_combo, d)]]
+    last = d[-1]; wb = Workbook()
+    S = wb.active; S.title = "요약"; R = wb.create_sheet("당첨번호"); X = wb.create_sheet("전이표"); G = wb.create_sheet("뒤회차조회"); X2 = wb.create_sheet("2회뒤"); X3 = wb.create_sheet("3회뒤"); P = wb.create_sheet("두번호조회"); PT = wb.create_sheet("두번호집계"); A = wb.create_sheet("분석")
 
     for c, h in enumerate(["회차", "추첨일", *[f"번호{i}" for i in range(1, 7)], "보너스"], 1): put(R, 1, c, h, head=True)
     for r, x in enumerate(d, 2):
@@ -200,19 +223,59 @@ def build(d):
 
     put(A, 1, 1, "이 집계로 당첨 확률을 높일 수 있는가", bold=True, left=True, box=False, size=14)
     put(A, 2, 1, "이 시트의 값은 excel.py 시뮬레이션 결과(고정값)이며 파일을 갱신할 때 다시 계산됩니다.", left=True, box=False, color="7F7F7F")
-    def block(r0, title, tests, bt):
-        put(A, r0, 1, f"{title} — 규칙 검정 (회차 순서를 1,000번 섞은 자료와 비교)", bold=True, left=True, box=False)
-        for c, h in enumerate(["검정", "실제", "무작위 평균", "p값", "의미"], 1): put(A, r0 + 1, c, h, head=True)
-        for r, t in enumerate(tests, r0 + 2):
-            for c, v in enumerate(t, 1): put(A, r, c, float(v) if isinstance(v, np.floating) else v, "0.000" if c in (2, 3, 4) else None, left=c in (1, 5), box=c < 5)
-        put(A, r0 + 5, 1, "p값이 0.05보다 크면 우연과 구별되지 않는다는 뜻입니다.", left=True, box=False, color="7F7F7F")
-        put(A, r0 + 7, 1, f"{title} — 백테스트 (매회 그 시점까지의 집계로만 6개를 골랐을 때 맞힌 개수, 무작위 기대 0.800)", bold=True, left=True, box=False)
-        for c, h in enumerate(["전략", "시험 회차 수", "평균 적중", "z값", "전반기 평균", "후반기 평균", "3개 이상 적중 회차"], 1): put(A, r0 + 8, c, h, head=True)
-        for r, t in enumerate(bt, r0 + 9):
+    r0 = 4
+    for title, (tests, bt) in zip(["1. 한 번호의 다음 회차", "2. 두 번호가 함께 나온 다음 회차", "3. 한 번호의 2회 뒤", "4. 한 번호의 3회 뒤", "5. 1~3회 뒤 합산"], res):
+        if tests:
+            put(A, r0, 1, f"{title} — 규칙 검정 (회차 순서를 1,000번 섞은 자료와 비교)", bold=True, left=True, box=False)
+            for c, h in enumerate(["검정", "실제", "무작위 평균", "p값", "의미"], 1): put(A, r0 + 1, c, h, head=True)
+            for r, t in enumerate(tests, r0 + 2):
+                for c, v in enumerate(t, 1): put(A, r, c, float(v) if isinstance(v, np.floating) else v, "0.000" if c in (2, 3, 4) else None, left=c in (1, 5), box=c < 5)
+            r0 += 3 + len(tests)
+        put(A, r0, 1, f"{title} — 백테스트 (매회 그 시점까지의 집계로만 6개를 골랐을 때 맞힌 개수, 무작위 기대 0.800)", bold=True, left=True, box=False)
+        for c, h in enumerate(["전략", "시험 회차 수", "평균 적중", "z값", "전반기 평균", "후반기 평균", "3개 이상 적중 회차"], 1): put(A, r0 + 1, c, h, head=True)
+        for r, t in enumerate(bt, r0 + 2):
             for c, v in enumerate(t, 1): put(A, r, c, float(v) if isinstance(v, np.floating) else v, {3: "0.000", 4: "+0.00;-0.00", 5: "0.000", 6: "0.000"}.get(c), left=c == 1)
-    block(4, "1. 한 번호의 다음 회차", tests, bt)
-    block(20, "2. 두 번호가 함께 나온 다음 회차", pt, pb)
-    put(A, 35, 1, "z값이 +2.8을 넘어야(전략 10개 동시 시험 기준) 무작위보다 낫다고 볼 수 있습니다. 음수는 무작위보다 못 맞혔다는 뜻입니다.", left=True, box=False, color="7F7F7F")
+        r0 += 4 + len(bt)
+    put(A, 3, 1, "읽는 법: p값이 0.05보다 크면 우연과 구별되지 않습니다. z값은 +3.1을 넘어야(전략 22개 동시 시험 기준) 무작위보다 낫다고 볼 수 있고, 음수는 무작위보다 못 맞혔다는 뜻입니다.", left=True, box=False, color="C00000")
+
+    # 2회 뒤, 3회 뒤 집계표 (계산값)
+    M = onehot(d)
+    for ws, g in ((X2, 2), (X3, 3)):
+        cn = (M[:-g].T @ M[g:]).astype(int)
+        put(ws, 1, 1, f"행 번호가 나온 {g}회 뒤에 열 번호가 나온 횟수 (excel.py 계산값)", bold=True, left=True, box=False, size=12)
+        put(ws, 2, 1, "행＼열", head=True)
+        for k in range(1, 46):
+            put(ws, 2, k + 1, k, head=True); put(ws, k + 2, 1, k, head=True); ws.column_dimensions[L(k + 1)].width = 4.5
+            for q in range(1, 46): put(ws, k + 2, q + 1, int(cn[k-1, q-1]))
+        ws.conditional_formatting.add("B3:AT47", ColorScaleRule(start_type="min", start_color="5B9BD5", mid_type="percentile", mid_value=50, mid_color="FFFFFF", end_type="max", end_color="F4B183"))
+        ws.freeze_panes = "B3"
+
+    # 뒤회차 조회: 번호와 간격 입력 -> 수식
+    N = len(d) + 1; rows = int(M.sum(0).max()) + 30
+    put(G, 1, 1, "번호가 나온 뒤 N회차 당첨번호 조회", bold=True, left=True, box=False, size=14)
+    put(G, 2, 1, "노란 칸에 번호(1~45)와 몇 회 뒤를 볼지(1~10)를 입력하세요.", left=True, box=False, color="7F7F7F")
+    for c, v in ((1, "번호"), (3, "몇 회 뒤")): put(G, 3, c, v, bold=True)
+    for c, v in ((2, last[2][0]), (4, 2)): put(G, 3, c, v, bold=True, color="0000FF", size=12).fill = PatternFill("solid", fgColor="FFFF00")
+    for cell, hi in (("B3", "45"), ("D3", "10")):
+        v = DataValidation(type="whole", operator="between", formula1="1", formula2=hi, showErrorMessage=True, error=f"1~{hi} 사이의 숫자를 입력하세요"); G.add_data_validation(v); v.add(cell)
+    put(G, 3, 6, "번호가 나온 횟수", bold=True, left=True, box=False); put(G, 3, 9, f"=MAX('당첨번호'!$K$1:$K${N})", bold=True)
+    put(R, 1, 11, "뒤회차 순번", head=True); R.column_dimensions["K"].width = 12
+    for r in range(2, N + 1): put(R, r, 11, f"=IF(COUNTIF(C{r}:H{r},'뒤회차조회'!$B$3)>0,MAX(K$1:K{r-1})+1,\"\")", color="A6A6A6")
+    for c, h in enumerate(["순번", "회차", "추첨일", "대상 회차", "1", "2", "3", "4", "5", "6", "보너스", None, "번호", "나온 횟수", "비율", "무작위 기대", "차이", "순위"], 1):
+        if h: put(G, 5, c, h, head=True)
+    z1 = rows + 5
+    for k in range(1, rows + 1):
+        r = k + 5; m = f"MATCH($A{r},'당첨번호'!$K$1:$K${N},0)"
+        put(G, r, 1, f'=IF({k}<=$I$3,{k},"")'); put(G, r, 2, f"=IF($A{r}=\"\",\"\",INDEX('당첨번호'!$A$1:$A${N},{m}))")
+        put(G, r, 3, f"=IF($A{r}=\"\",\"\",INDEX('당첨번호'!$B$1:$B${N},{m}))", "yyyy-mm-dd"); put(G, r, 4, f'=IF($A{r}="","",B{r}+$D$3)')
+        for c in range(5, 12):
+            q = L(c - 2); put(G, r, c, f"=IF($A{r}=\"\",\"\",IF($D{r}>{last[0]},\"추첨전\",INDEX('당첨번호'!${q}$1:${q}${N},$D{r}-{START - 2})))")
+    for k in range(1, 46):
+        r = k + 5; put(G, r, 13, k, bold=True); put(G, r, 14, f"=COUNTIF($E$6:$J${z1},M{r})")
+        put(G, r, 15, f"=IF(COUNT($E$6:$E${z1})=0,0,N{r}/COUNT($E$6:$E${z1}))", "0.0%"); put(G, r, 16, f"=COUNT($E$6:$E${z1})*6/45", "0.0")
+        put(G, r, 17, f"=N{r}-P{r}", "+0.0;-0.0;0.0"); put(G, r, 18, f"=RANK(N{r},$N$6:$N$50)")
+    G.conditional_formatting.add("M6:R50", FormulaRule(formula=["AND($R6<=6,$N6>0)"], fill=HOT))
+    G.freeze_panes = "A6"; widths(G, {"A": 9, "B": 9, "C": 12, "D": 10, **{L(c): 7 for c in range(5, 12)}, "L": 3, "N": 10, "P": 12})
 
     # 두 번호 집계: 990쌍 x 45 (계산값)
     M = onehot(d); Q = pair_hits(M); cnt = (Q[:-1].T @ M[1:]).astype(int); both = Q.sum(0).astype(int); nx = Q[:-1].sum(0).astype(int)
@@ -255,7 +318,7 @@ def build(d):
     assert both.max() <= 60
     widths(A, {"A": 34, "B": 14, "C": 14, "D": 10, "E": 16, "F": 14, "G": 20})
     wb.save(OUT)
-    print(f"{OUT}: {START}~{last[0]}회"); [print(" ", *[round(float(v), 3) if isinstance(v, np.floating) else v for v in t[:7]]) for t in tests + bt + pt + pb]
+    print(f"{OUT}: {START}~{last[0]}회"); [print(" ", *[round(float(v), 3) if isinstance(v, np.floating) else v for v in t[:7]]) for a, b in res for t in a + b]
 
 
 if __name__ == "__main__":
