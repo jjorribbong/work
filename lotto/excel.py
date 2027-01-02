@@ -139,6 +139,9 @@ def summarize(hit):
     return bt
 
 
+# 앞으로의 추첨으로만 확인하는 가설 (2027-01-02에 고정, 결과를 보고 바꾸지 말 것)
+TRACK = dict(a=22, lag=3, b=25, start=1257, n=80, need=17)
+
 F = "Arial"
 HEAD = PatternFill("solid", fgColor="1F3864"); SUB = PatternFill("solid", fgColor="D9E2F3"); HOT = PatternFill("solid", bgColor="FFD966")
 thin = Side(style="thin", color="D9D9D9"); BOX = Border(left=thin, right=thin, top=thin, bottom=thin); MID = Alignment(horizontal="center", vertical="center")
@@ -163,7 +166,7 @@ def build(d):
     with ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex:
         res = [f.result() for f in [ex.submit(research, d, 1), ex.submit(research_pairs, d), ex.submit(research, d, 2), ex.submit(research, d, 3), ex.submit(research_combo, d)]]
     last = d[-1]; wb = Workbook()
-    S = wb.active; S.title = "요약"; R = wb.create_sheet("당첨번호"); X = wb.create_sheet("전이표"); G = wb.create_sheet("뒤회차조회"); X2 = wb.create_sheet("2회뒤"); X3 = wb.create_sheet("3회뒤"); P = wb.create_sheet("두번호조회"); PT = wb.create_sheet("두번호집계"); A = wb.create_sheet("분석")
+    S = wb.active; S.title = "요약"; R = wb.create_sheet("당첨번호"); X = wb.create_sheet("전이표"); G = wb.create_sheet("뒤회차조회"); X2 = wb.create_sheet("2회뒤"); X3 = wb.create_sheet("3회뒤"); P = wb.create_sheet("두번호조회"); PT = wb.create_sheet("두번호집계"); A = wb.create_sheet("분석"); K = wb.create_sheet("추적")
 
     for c, h in enumerate(["회차", "추첨일", *[f"번호{i}" for i in range(1, 7)], "보너스"], 1): put(R, 1, c, h, head=True)
     for r, x in enumerate(d, 2):
@@ -237,6 +240,24 @@ def build(d):
             for c, v in enumerate(t, 1): put(A, r, c, float(v) if isinstance(v, np.floating) else v, {3: "0.000", 4: "+0.00;-0.00", 5: "0.000", 6: "0.000"}.get(c), left=c == 1)
         r0 += 4 + len(bt)
     put(A, 3, 1, "읽는 법: p값이 0.05보다 크면 우연과 구별되지 않습니다. z값은 +3.1을 넘어야(전략 22개 동시 시험 기준) 무작위보다 낫다고 볼 수 있고, 음수는 무작위보다 못 맞혔다는 뜻입니다.", left=True, box=False, color="C00000")
+
+    # 가설 추적
+    a, g, b, s0, n0, need = (TRACK[k] for k in ("a", "lag", "b", "start", "n", "need")); by = {x[0]: x for x in d}
+    put(K, 1, 1, f"가설 추적: {a}번이 나오면 {g}회 뒤에 {b}번이 더 자주 나오는가", bold=True, left=True, box=False, size=14)
+    put(K, 2, 1, f"{s0}회 이후 {a}번이 나온 경우만 기록합니다. 과거 자료에서 찾은 가설이므로 과거 결과는 증거로 세지 않습니다.", left=True, box=False, color="7F7F7F")
+    put(K, 3, 1, f"판정 기준(2027-01-02 고정): 결과가 나온 {n0}건이 쌓였을 때 {need}건 이상 적중하면 우연이 아닐 가능성을 인정하고, 미만이면 폐기합니다. 그 전에는 판정하지 않습니다.", left=True, box=False, color="C00000")
+    ev = [x for x in d if x[0] >= s0 and a in x[2]]; kz = max(12, 11 + len(ev))
+    for r, (h, v, f) in enumerate([("결과가 나온 건수", f'=COUNTIF(D12:D{kz},"적중")+COUNTIF(D12:D{kz},"미적중")', "0"), ("적중 건수", f'=COUNTIF(D12:D{kz},"적중")', "0"),
+                                   ("적중률", "=IF(B5=0,0,B6/B5)", "0.0%"), ("무작위 기대 건수", "=B5*6/45", "0.0"),
+                                   ("판정", f'=IF(B5<{n0},"진행 중 ("&B5&"/{n0}건)","{n0}건 도달: 첫 {n0}건으로 판정")', None)], 5):
+        put(K, r, 1, h, bold=True, left=True); put(K, r, 2, v, f)
+    for c, h in enumerate([f"{a}번이 나온 회차", "추첨일", f"확인할 회차({g}회 뒤)", "결과", "확인 회차 당첨번호"], 1): put(K, 11, c, h, head=True)
+    for r, x in enumerate(ev, 12):
+        y = by.get(x[0] + g)
+        for c, v in enumerate([x[0], x[1], x[0] + g, "추첨전" if not y else "적중" if b in y[2] else "미적중", ", ".join(map(str, y[2])) if y else ""], 1):
+            put(K, r, c, v, "yyyy-mm-dd" if c == 2 else None)
+    if not ev: put(K, 12, 1, f"아직 없음 ({last[0]}회 기준)", color="7F7F7F")
+    widths(K, {"A": 22, "B": 30, "C": 22, "D": 12, "E": 26})
 
     # 2회 뒤, 3회 뒤 집계표 (계산값)
     M = onehot(d)
